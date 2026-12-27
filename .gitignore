@@ -10,3 +10,4 @@ blob-report
 .DS_Store
 *.log
 *.tsbuildinfo
+.wrangler
