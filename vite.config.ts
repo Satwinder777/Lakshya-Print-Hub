@@ -65,6 +65,7 @@ export default defineConfig({
         manualChunks: {
           pdf: ['pdf-lib', 'pdfjs-dist'],
           db: ['dexie', 'dexie-react-hooks'],
+          firebase: ['firebase/app', 'firebase/analytics'],
           react: ['react', 'react-dom'],
         },
       },

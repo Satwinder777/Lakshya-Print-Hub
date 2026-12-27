@@ -12,12 +12,12 @@ describe('cloudSync helpers', () => {
     expect(splitIntoChunks('', 4)).toEqual(['']);
   });
 
-  it('returns safe default cloud config for Cloudflare & Firebase', () => {
+  it('returns default cloud config pre-filled for lakshya-print-hub Firebase', () => {
     const cfg = defaultCloudConfig();
-    expect(cfg.provider).toBe('cloudflare');
-    expect(cfg.cloudflare.endpointUrl).toContain('workers.dev');
-    expect(cfg.cloudflare.apiToken).toBe('');
-    expect(cfg.firebase.apiKey).toBe('');
+    expect(cfg.provider).toBe('firebase');
+    expect(cfg.firebase.projectId).toBe('lakshya-print-hub');
+    expect(cfg.firebase.apiKey.length).toBeGreaterThan(10);
     expect(cfg.firebase.idToken).toBeUndefined();
+    expect(cfg.cloudflare.endpointUrl).toContain('workers.dev');
   });
 });

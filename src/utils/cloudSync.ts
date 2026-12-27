@@ -1,6 +1,7 @@
 import { exportDatabasePayload, restoreFromJsonString, type RestoreSummary } from './backup';
 import { encryptBackupJson } from './crypto';
 import { logActivity } from '../db/database';
+import { firebaseConfig } from '../firebase/config';
 import type { EncryptedBackupEnvelope } from '../types';
 
 export type CloudProvider = 'none' | 'cloudflare' | 'firebase';
@@ -41,7 +42,7 @@ const FIRESTORE_CHUNK_SIZE = 700_000; // Safe below Firestore 1 MiB document lim
 
 export function defaultCloudConfig(): CloudSyncConfig {
   return {
-    provider: 'cloudflare',
+    provider: 'firebase',
     deviceLabel:
       typeof navigator !== 'undefined' && /mobile/i.test(navigator.userAgent)
         ? 'Phone Browser'
@@ -51,8 +52,8 @@ export function defaultCloudConfig(): CloudSyncConfig {
       apiToken: '',
     },
     firebase: {
-      apiKey: '',
-      projectId: '',
+      apiKey: firebaseConfig.apiKey,
+      projectId: firebaseConfig.projectId,
       email: '',
     },
   };
@@ -66,7 +67,7 @@ export function loadCloudConfig(): CloudSyncConfig {
     const def = defaultCloudConfig();
     return {
       provider:
-        parsed.provider === 'firebase' || parsed.provider === 'none' ? parsed.provider : 'cloudflare',
+        parsed.provider === 'cloudflare' || parsed.provider === 'none' ? parsed.provider : 'firebase',
       deviceLabel: parsed.deviceLabel || def.deviceLabel,
       lastSyncedAt: parsed.lastSyncedAt,
       cloudflare: {
@@ -74,8 +75,8 @@ export function loadCloudConfig(): CloudSyncConfig {
         apiToken: parsed.cloudflare?.apiToken ?? '',
       },
       firebase: {
-        apiKey: parsed.firebase?.apiKey ?? '',
-        projectId: parsed.firebase?.projectId ?? '',
+        apiKey: parsed.firebase?.apiKey || def.firebase.apiKey,
+        projectId: parsed.firebase?.projectId || def.firebase.projectId,
         email: parsed.firebase?.email ?? '',
         idToken: parsed.firebase?.idToken,
         refreshToken: parsed.firebase?.refreshToken,
