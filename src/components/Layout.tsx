@@ -245,7 +245,7 @@ export function Layout({
                 {!isSignedIn
                   ? 'Login to Sync'
                   : syncStatus.state === 'syncing'
-                    ? 'Syncing...'
+                    ? syncStatus.progressLabel || 'Syncing...'
                     : syncStatus.state === 'pending'
                       ? 'Saving...'
                       : syncStatus.state === 'error'

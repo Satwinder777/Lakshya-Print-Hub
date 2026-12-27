@@ -47,6 +47,23 @@ export interface CloudVersionItem {
 
 const STORAGE_KEY = 'lph_cloud_sync_config_v2';
 const FIRESTORE_CHUNK_SIZE = 700_000; // Safe below Firestore 1 MiB document limit
+const FETCH_TIMEOUT_MS = 20_000; // Never hang forever on slow/stalled connections
+const MAX_FIRESTORE_SNAPSHOTS = 5;
+
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = FETCH_TIMEOUT_MS): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') {
+      throw new Error('Network timeout (20s) — internet ya firewall check karein.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function defaultCloudConfig(): CloudSyncConfig {
   return {
@@ -336,7 +353,7 @@ export async function testCloudConnection(cfg: CloudSyncConfig): Promise<{ ok: b
   if (cfg.provider === 'firebase') {
     const fresh = await ensureFreshFirebaseToken(cfg);
     const url = `${firestoreBase(fresh.firebase.projectId)}/users/${fresh.firebase.userId}/snapshots?pageSize=1`;
-    const res = await fetch(url, {
+    const res = await fetchWithTimeout(url, {
       headers: { Authorization: `Bearer ${fresh.firebase.idToken}` },
     });
     if (!res.ok) {
@@ -391,19 +408,23 @@ export async function listCloudVersions(cfg: CloudSyncConfig): Promise<CloudVers
 export async function pushCloudSync(
   cfg: CloudSyncConfig,
   passphrase: string,
+  onProgress?: (label: string) => void,
 ): Promise<{ id: string; byteSize: number; syncedAt: string }> {
   if (!passphrase || passphrase.length < 4) {
     throw new Error('Encryption passphrase kam se kam 4 akshar ka hona chahiye.');
   }
 
+  onProgress?.('Encrypting...');
   const payload = await exportDatabasePayload();
   const envelope: EncryptedBackupEnvelope = await encryptBackupJson(JSON.stringify(payload), passphrase);
   const serialized = JSON.stringify(envelope);
-  const byteSize = new TextEncoder().encode(serialized).byteLength;
+  // Envelope is pure ASCII (JSON + base64), so char length == exact UTF-8 byte size
+  const byteSize = serialized.length;
 
   if (cfg.provider === 'cloudflare') {
+    onProgress?.('Uploading...');
     const base = normalizeBaseUrl(cfg.cloudflare.endpointUrl);
-    const res = await fetch(`${base}/api/sync/snapshot`, {
+    const res = await fetchWithTimeout(`${base}/api/sync/snapshot`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -413,7 +434,7 @@ export async function pushCloudSync(
         envelope,
         deviceLabel: cfg.deviceLabel || 'Browser',
       }),
-    });
+    }, 45_000);
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error || `Upload failed (HTTP ${res.status})`);
     const syncedAt = data.created_at || new Date().toISOString();
@@ -438,7 +459,43 @@ export async function pushCloudSync(
     const base = firestoreBase(fresh.firebase.projectId);
     const snapUrl = `${base}/users/${fresh.firebase.userId}/snapshots?documentId=${encodeURIComponent(snapId)}`;
 
-    const metaRes = await fetch(snapUrl, {
+    onProgress?.(chunks.length > 1 ? `Uploading 0/${chunks.length}...` : 'Uploading...');
+
+    // Upload ALL chunks in parallel (much faster than sequential loop!)
+    let done = 0;
+    await Promise.all(
+      chunks.map(async (chunk, i) => {
+        const chunkRes = await fetchWithTimeout(
+          `${base}/users/${fresh.firebase.userId}/snapshots/${snapId}/chunks?documentId=chunk_${String(i).padStart(3, '0')}`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${fresh.firebase.idToken}`,
+            },
+            body: JSON.stringify({
+              fields: {
+                index: { integerValue: String(i) },
+                data: { stringValue: chunk },
+              },
+            }),
+          },
+          30_000,
+        );
+        if (!chunkRes.ok) {
+          const err = await chunkRes.json().catch(() => ({}));
+          throw new Error(
+            err?.error?.message ||
+              `Firestore upload HTTP ${chunkRes.status} (firestore.rules publish check karein)`,
+          );
+        }
+        done++;
+        onProgress?.(chunks.length > 1 ? `Uploading ${done}/${chunks.length}...` : 'Finalizing...');
+      }),
+    );
+
+    // Commit snapshot metadata document only after all chunks succeed (atomic visibility!)
+    const metaRes = await fetchWithTimeout(snapUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -458,31 +515,11 @@ export async function pushCloudSync(
     });
     if (!metaRes.ok) {
       const err = await metaRes.json().catch(() => ({}));
-      throw new Error(err?.error?.message || `Firestore upload failed (HTTP ${metaRes.status})`);
+      throw new Error(err?.error?.message || `Firestore metadata HTTP ${metaRes.status}`);
     }
 
-    for (let i = 0; i < chunks.length; i++) {
-      const chunkRes = await fetch(
-        `${base}/users/${fresh.firebase.userId}/snapshots/${snapId}/chunks?documentId=chunk_${String(i).padStart(3, '0')}`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${fresh.firebase.idToken}`,
-          },
-          body: JSON.stringify({
-            fields: {
-              index: { integerValue: String(i) },
-              data: { stringValue: chunks[i] },
-            },
-          }),
-        },
-      );
-      if (!chunkRes.ok) {
-        const err = await chunkRes.json().catch(() => ({}));
-        throw new Error(err?.error?.message || `Firestore chunk ${i} upload fail hua`);
-      }
-    }
+    // Best-effort background cleanup: keep latest MAX_FIRESTORE_SNAPSHOTS
+    void pruneOldFirestoreSnapshots(fresh).catch(() => {});
 
     await logActivity({
       kind: 'cloud',
@@ -494,6 +531,41 @@ export async function pushCloudSync(
   }
 
   throw new Error('Provider select karein.');
+}
+
+async function pruneOldFirestoreSnapshots(cfg: CloudSyncConfig): Promise<void> {
+  const base = firestoreBase(cfg.firebase.projectId);
+  const url = `${base}/users/${cfg.firebase.userId}/snapshots?pageSize=20`;
+  const res = await fetchWithTimeout(url, {
+    headers: { Authorization: `Bearer ${cfg.firebase.idToken}` },
+  });
+  if (!res.ok) return;
+  const data = await res.json();
+  const docs = (data.documents ?? []) as Array<{
+    name: string;
+    fields?: { createdAt?: { stringValue?: string }; chunkCount?: { integerValue?: string } };
+  }>;
+  if (docs.length <= MAX_FIRESTORE_SNAPSHOTS) return;
+  const sorted = docs.sort((a, b) =>
+    (b.fields?.createdAt?.stringValue || '').localeCompare(a.fields?.createdAt?.stringValue || ''),
+  );
+  for (const old of sorted.slice(MAX_FIRESTORE_SNAPSHOTS)) {
+    const oldId = old.name.split('/').pop();
+    if (!oldId) continue;
+    const cc = Number(old.fields?.chunkCount?.integerValue || 0);
+    await Promise.all(
+      Array.from({ length: cc }, (_, i) =>
+        fetchWithTimeout(
+          `${base}/users/${cfg.firebase.userId}/snapshots/${oldId}/chunks/chunk_${String(i).padStart(3, '0')}`,
+          { method: 'DELETE', headers: { Authorization: `Bearer ${cfg.firebase.idToken}` } },
+        ).catch(() => {}),
+      ),
+    );
+    await fetchWithTimeout(
+      `${base}/users/${cfg.firebase.userId}/snapshots/${oldId}`,
+      { method: 'DELETE', headers: { Authorization: `Bearer ${cfg.firebase.idToken}` } },
+    ).catch(() => {});
+  }
 }
 
 export async function pullCloudSync(

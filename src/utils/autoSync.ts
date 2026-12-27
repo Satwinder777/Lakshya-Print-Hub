@@ -8,6 +8,7 @@ export interface AutoSyncSnapshot {
   lastSyncedAt?: string;
   lastError?: string;
   lastReason?: string;
+  progressLabel?: string;
 }
 
 const SESSION_PASSPHRASE_KEY = 'lph_sync_passphrase_session_v1';
@@ -119,17 +120,17 @@ export function scheduleAutoCloudSync(reason = 'Update'): void {
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
     void runPushNow(reason);
-  }, 2200);
+  }, 1000);
 }
 
 export async function runPushNow(reason = 'Manual Sync'): Promise<boolean> {
   if (!isCloudReady()) {
-    emit({ state: 'offline' });
+    emit({ state: 'offline', progressLabel: undefined });
     return false;
   }
   const pass = getStoredPassphrase();
   if (!pass || pass.length < 4) {
-    emit({ state: 'locked' });
+    emit({ state: 'locked', progressLabel: undefined });
     return false;
   }
   if (syncInFlight) {
@@ -138,18 +139,27 @@ export async function runPushNow(reason = 'Manual Sync'): Promise<boolean> {
   }
 
   syncInFlight = true;
-  emit({ state: 'syncing', lastReason: reason, lastError: undefined });
+  emit({ state: 'syncing', lastReason: reason, lastError: undefined, progressLabel: 'Syncing...' });
   try {
     const cfg = loadCloudConfig();
-    const res = await pushCloudSync(cfg, pass);
+    const res = await pushCloudSync(cfg, pass, (label) => {
+      emit({ state: 'syncing', progressLabel: label });
+    });
     saveCloudConfig({ ...cfg, lastSyncedAt: res.syncedAt });
-    emit({ state: 'synced', lastSyncedAt: res.syncedAt, lastReason: reason, lastError: undefined });
+    emit({
+      state: 'synced',
+      lastSyncedAt: res.syncedAt,
+      lastReason: reason,
+      lastError: undefined,
+      progressLabel: undefined,
+    });
     return true;
   } catch (err) {
     emit({
       state: 'error',
       lastError: err instanceof Error ? err.message : 'Auto-sync fail hua',
       lastReason: reason,
+      progressLabel: undefined,
     });
     return false;
   } finally {

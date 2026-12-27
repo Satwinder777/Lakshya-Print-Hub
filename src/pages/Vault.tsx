@@ -241,7 +241,7 @@ export function Vault() {
               <strong className="text-white">{docs.length}</strong> documents saved ·{' '}
               <span className="text-cyan-300">{formatBytes(totalBytes)}</span> local storage
             </p>
-            <p className="text-[11px] text-slate-500">PDF ya photo sirf aapke browser mein rahengi (cloud par nahi jaati).</p>
+            <p className="text-[11px] text-slate-500">Files local save hoti hain aur Cloud Sync ON ho to encrypt hokar sync hoti hain.</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button onClick={() => setManageOpen(true)} className="btn-secondary text-sm">

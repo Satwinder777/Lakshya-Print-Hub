@@ -32,7 +32,10 @@ import {
 import {
   clearStoredPassphrase,
   getStoredPassphrase,
+  runPushNow,
   setStoredPassphrase,
+  subscribeAutoSync,
+  type AutoSyncSnapshot,
 } from '../utils/autoSync';
 import { formatBytes, formatDateTime } from '../utils/format';
 import { useToast } from '../components/Toast';
@@ -45,7 +48,12 @@ export function CloudSyncPage() {
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
   const [versions, setVersions] = useState<CloudVersionItem[]>([]);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [autoSyncSnap, setAutoSyncSnap] = useState<AutoSyncSnapshot>({ state: 'offline' });
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    return subscribeAutoSync(setAutoSyncSnap);
+  }, []);
 
   useEffect(() => {
     saveCloudConfig(cfg);
@@ -517,6 +525,18 @@ npx wrangler deploy`}
               <CloudDownload className="w-4 h-4 text-emerald-300" /> Pull Latest (Download & Decrypt)
             </button>
           </div>
+
+          {autoSyncSnap.state === 'error' && autoSyncSnap.lastError && (
+            <div className="p-3 rounded-xl bg-rose-500/12 border border-rose-500/35 text-xs text-rose-100 space-y-2">
+              <div><strong>Last Auto-Sync Error:</strong> {autoSyncSnap.lastError}</div>
+              <button
+                onClick={() => void runPushNow('Retry Sync')}
+                className="btn-secondary !min-h-[32px] !py-1 text-xs"
+              >
+                <RefreshCw className="w-3.5 h-3.5" /> Retry Sync Now
+              </button>
+            </div>
+          )}
 
           {cfg.lastSyncedAt && (
             <div className="text-xs text-slate-400 pt-2 border-t border-slate-800">
