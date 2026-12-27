@@ -27,6 +27,7 @@ test.describe('Lakshya Print Hub full feature audit & visual check', () => {
       { nav: /Record Register/i, expectText: /CSV Download/i },
       { nav: /Recent History/i, expectText: /actions logged/i },
       { nav: /Backup & Lock/i, expectText: /Password-Encrypted Backup/i },
+      { nav: /Cloud Sync/i, expectText: /Zero-Knowledge Cloud Sync/i },
       { nav: /Guide \(Hinglish\)/i, expectText: /HP Smart Tank 670/i },
     ];
 

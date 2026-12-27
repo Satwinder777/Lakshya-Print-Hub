@@ -12,6 +12,7 @@ export type PageId =
   | 'design'
   | 'records'
   | 'history'
+  | 'cloud-sync'
   | 'backup'
   | 'guide';
 
@@ -31,6 +32,7 @@ export type ActivityKind =
   | 'record'
   | 'print'
   | 'backup'
+  | 'cloud'
   | 'security';
 
 export interface ActivityLogItem {

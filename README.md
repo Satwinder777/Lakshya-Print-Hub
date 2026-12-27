@@ -32,6 +32,11 @@ npm run test:e2e     # Playwright E2E tests (run npx playwright install chromium
 4. `public/_redirects` and `public/_headers` are already included for SPA routing and security headers.
 
 ## Scope
-Implements **Phase 0 through Phase 5** from the PRD. Phase 6 (optional Supabase cloud sync) is intentionally excluded.
+Implements **Phase 0 through Phase 6** from the PRD:
+- **Phases 0–5:** Local-first offline PWA (Vault, Photo Studio, ID Copy, PDF Tools, Form Resize, Letters, Resume, Business & Billing, Design Studio, Record Register, Recent History, PIN Lock, Encrypted Backup).
+- **Phase 6 (Zero-Knowledge Cloud Sync):** Dual-provider encrypted sync with **both**:
+  - **Cloudflare D1 (+ optional R2)** Worker API (`cloud/cloudflare-worker/`)
+  - **Supabase (Auth + Postgres RLS)** (`cloud/supabase/schema.sql`)
+  All data is AES-GCM encrypted in the browser *before* upload.
 
 See [docs/USER_GUIDE_HINGLISH.md](docs/USER_GUIDE_HINGLISH.md) for the Hinglish user guide and HP Smart Tank 670 setup tips.

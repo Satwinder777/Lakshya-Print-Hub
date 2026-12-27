@@ -16,6 +16,7 @@ import {
   ClipboardList,
   Printer,
   ShieldCheck,
+  Cloud,
   Lock,
   ArrowRight,
 } from 'lucide-react';
@@ -40,6 +41,7 @@ export const ACTIVITY_META: Record<
   record: { label: 'Record', color: 'text-teal-300', bg: 'bg-teal-500/15 border-teal-500/30', icon: <ClipboardList className="w-4 h-4" /> },
   print: { label: 'Print', color: 'text-amber-200', bg: 'bg-amber-500/15 border-amber-500/30', icon: <Printer className="w-4 h-4" /> },
   backup: { label: 'Backup', color: 'text-emerald-200', bg: 'bg-emerald-500/15 border-emerald-500/30', icon: <ShieldCheck className="w-4 h-4" /> },
+  cloud: { label: 'Cloud Sync', color: 'text-sky-200', bg: 'bg-sky-500/15 border-sky-500/30', icon: <Cloud className="w-4 h-4" /> },
   security: { label: 'Security', color: 'text-cyan-200', bg: 'bg-cyan-500/15 border-cyan-500/30', icon: <Lock className="w-4 h-4" /> },
 };
 

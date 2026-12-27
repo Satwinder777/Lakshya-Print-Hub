@@ -22,6 +22,7 @@ import { Business } from './pages/Business';
 import { DesignStudio } from './pages/DesignStudio';
 import { Records } from './pages/Records';
 import { HistoryPage } from './pages/History';
+import { CloudSyncPage } from './pages/CloudSync';
 import { Backup, PIN_HASH_KEY } from './pages/Backup';
 import { Guide } from './pages/Guide';
 
@@ -119,6 +120,8 @@ function AppInner() {
         return <Records />;
       case 'history':
         return <HistoryPage onNavigate={setPage} />;
+      case 'cloud-sync':
+        return <CloudSyncPage />;
       case 'backup':
         return <Backup onPinChanged={refreshPin} />;
       case 'guide':

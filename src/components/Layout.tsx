@@ -15,6 +15,7 @@ import {
   ShieldCheck,
   BookOpen,
   History,
+  Cloud,
   Menu,
   X,
   Plus,
@@ -50,6 +51,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'design', label: 'Design Studio', sub: 'Poster & Card', icon: <Palette className="w-5 h-5" />, group: 'office' },
 
   { id: 'backup', label: 'Backup & Lock', sub: 'Suraksha', icon: <ShieldCheck className="w-5 h-5" />, group: 'system' },
+  { id: 'cloud-sync', label: 'Cloud Sync', sub: 'CF D1 / Supabase', icon: <Cloud className="w-5 h-5" />, group: 'system' },
   { id: 'guide', label: 'Guide (Hinglish)', sub: 'HP 670 setup', icon: <BookOpen className="w-5 h-5" />, group: 'system' },
 ];
 

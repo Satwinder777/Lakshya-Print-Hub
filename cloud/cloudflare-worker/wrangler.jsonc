@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "lakshya-print-hub-sync",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-27",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "lakshya-print-hub-db",
+      "database_id": "419adb36-b837-419d-bcd4-be640202b56f"
+    }
+  ],
+  "vars": {
+    "ALLOWED_ORIGIN": "https://lakshya-print-hub.pages.dev"
+  }
+  // Optional: enable R2 in Cloudflare Dashboard, create bucket "lakshya-print-hub-vault",
+  // and uncomment below for unlimited large encrypted vaults:
+  // "r2_buckets": [
+  //   { "binding": "BUCKET", "bucket_name": "lakshya-print-hub-vault" }
+  // ]
+}
