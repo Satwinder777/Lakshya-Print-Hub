@@ -36,7 +36,7 @@ Implements **Phase 0 through Phase 6** from the PRD:
 - **Phases 0–5:** Local-first offline PWA (Vault, Photo Studio, ID Copy, PDF Tools, Form Resize, Letters, Resume, Business & Billing, Design Studio, Record Register, Recent History, PIN Lock, Encrypted Backup).
 - **Phase 6 (Zero-Knowledge Cloud Sync):** Dual-provider encrypted sync with **both**:
   - **Cloudflare D1 (+ optional R2)** Worker API (`cloud/cloudflare-worker/`)
-  - **Supabase (Auth + Postgres RLS)** (`cloud/supabase/schema.sql`)
+  - **Firebase (Auth + Firestore)** (`cloud/firebase/firestore.rules`, auto-chunked below 1 MiB limit)
   All data is AES-GCM encrypted in the browser *before* upload.
 
 See [docs/USER_GUIDE_HINGLISH.md](docs/USER_GUIDE_HINGLISH.md) for the Hinglish user guide and HP Smart Tank 670 setup tips.

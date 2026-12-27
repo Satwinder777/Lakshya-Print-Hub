@@ -9,17 +9,17 @@ import {
   LogOut,
   RefreshCw,
   Copy,
-  Database,
+  Flame,
   Server,
 } from 'lucide-react';
 import {
+  firebaseSignIn,
+  firebaseSignUp,
   listCloudVersions,
   loadCloudConfig,
   pullCloudSync,
   pushCloudSync,
   saveCloudConfig,
-  supabaseSignIn,
-  supabaseSignUp,
   testCloudConnection,
   type CloudProvider,
   type CloudSyncConfig,
@@ -32,7 +32,7 @@ export function CloudSyncPage() {
   const { showToast } = useToast();
   const [cfg, setCfg] = useState<CloudSyncConfig>(() => loadCloudConfig());
   const [passphrase, setPassphrase] = useState('');
-  const [supaPassword, setSupaPassword] = useState('');
+  const [fbPassword, setFbPassword] = useState('');
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
   const [versions, setVersions] = useState<CloudVersionItem[]>([]);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -103,40 +103,34 @@ export function CloudSyncPage() {
     }
   };
 
-  const handleSupaAuth = async (mode: 'signin' | 'signup', e: FormEvent) => {
+  const handleFirebaseAuth = async (mode: 'signin' | 'signup', e: FormEvent) => {
     e.preventDefault();
-    if (!cfg.supabase.projectUrl || !cfg.supabase.anonKey || !cfg.supabase.email || !supaPassword) {
-      showToast('URL, Anon Key, Email aur Password sab bharein', 'error');
+    if (!cfg.firebase.apiKey || !cfg.firebase.projectId || !cfg.firebase.email || !fbPassword) {
+      showToast('API Key, Project ID, Email aur Password sab bharein', 'error');
       return;
     }
     setBusy(true);
     try {
-      if (mode === 'signup') {
-        const res = await supabaseSignUp(cfg.supabase.projectUrl, cfg.supabase.anonKey, cfg.supabase.email, supaPassword);
-        if (res.needsConfirmation) {
-          showToast('Account ban gaya! Email confirm karke Login karein.', 'info');
-        } else {
-          const next = {
-            ...cfg,
-            supabase: { ...cfg.supabase, accessToken: res.accessToken, userId: res.userId },
-          };
-          setCfg(next);
-          showToast('Supabase account ban gaya aur login ho gaya!');
-          await refreshVersions(next);
-        }
-      } else {
-        const res = await supabaseSignIn(cfg.supabase.projectUrl, cfg.supabase.anonKey, cfg.supabase.email, supaPassword);
-        const next = {
-          ...cfg,
-          supabase: { ...cfg.supabase, accessToken: res.accessToken, userId: res.userId },
-        };
-        setCfg(next);
-        showToast('Supabase login successful!');
-        await refreshVersions(next);
-      }
-      setSupaPassword('');
+      const res =
+        mode === 'signup'
+          ? await firebaseSignUp(cfg.firebase.apiKey, cfg.firebase.email, fbPassword)
+          : await firebaseSignIn(cfg.firebase.apiKey, cfg.firebase.email, fbPassword);
+      const next: CloudSyncConfig = {
+        ...cfg,
+        firebase: {
+          ...cfg.firebase,
+          idToken: res.idToken,
+          refreshToken: res.refreshToken,
+          userId: res.userId,
+          expiresAt: res.expiresAt,
+        },
+      };
+      setCfg(next);
+      setFbPassword('');
+      showToast(mode === 'signup' ? 'Firebase account ban gaya aur login ho gaya!' : 'Firebase login successful!');
+      await refreshVersions(next);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Auth fail hua', 'error');
+      showToast(err instanceof Error ? err.message : 'Firebase Auth fail hua', 'error');
     } finally {
       setBusy(false);
     }
@@ -184,7 +178,7 @@ export function CloudSyncPage() {
               <Server className="w-5 h-5 text-cyan-300" /> Cloudflare D1 + Optional R2
             </span>
             <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/35">
-              Recommended
+              Ready
             </span>
           </div>
           <p className="text-xs text-slate-400">
@@ -193,23 +187,23 @@ export function CloudSyncPage() {
         </button>
 
         <button
-          onClick={() => setProvider('supabase')}
+          onClick={() => setProvider('firebase')}
           className={`text-left p-4 rounded-2xl border transition cursor-pointer ${
-            cfg.provider === 'supabase'
-              ? 'bg-violet-500/15 border-violet-400 shadow-[0_0_22px_rgba(139,92,246,0.14)]'
+            cfg.provider === 'firebase'
+              ? 'bg-amber-500/15 border-amber-400 shadow-[0_0_22px_rgba(245,158,11,0.14)]'
               : 'glass-card'
           }`}
         >
           <div className="flex items-center justify-between mb-1">
             <span className="font-bold text-white flex items-center gap-2">
-              <Database className="w-5 h-5 text-violet-300" /> Supabase (Auth + Postgres)
+              <Flame className="w-5 h-5 text-amber-400" /> Firebase (Auth + Firestore)
             </span>
             <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-200 border border-amber-500/30">
-              PRD Option
+              Free Spark
             </span>
           </div>
           <p className="text-xs text-slate-400">
-            Email/password login + strict Row-Level Security. Note: free plan 7 din inactivity par pause ho sakta hai.
+            Email/password login + strict per-user Firestore Security Rules. Large vaults automatically 700 KB chunks mein save hote hain.
           </p>
         </button>
       </div>
@@ -274,23 +268,26 @@ npx wrangler login
 npx wrangler secret put SYNC_TOKEN
 npx wrangler deploy`}
                 </pre>
-                <p className="text-[11px] text-slate-500">
-                  D1 database <code>lakshya-print-hub-db</code> already ready hai! R2 enable karne ke baad optional <code>r2_buckets</code> uncomment kar sakte hain.
-                </p>
               </div>
             </>
           ) : (
             <>
               <div className="flex items-center justify-between">
                 <h3 className="font-bold text-white font-display flex items-center gap-2">
-                  <Database className="w-5 h-5 text-violet-300" /> Supabase Settings & Login
+                  <Flame className="w-5 h-5 text-amber-400" /> Firebase Auth & Firestore Settings
                 </h3>
-                {cfg.supabase.accessToken && (
+                {cfg.firebase.idToken && (
                   <button
                     onClick={() =>
                       setCfg((p) => ({
                         ...p,
-                        supabase: { ...p.supabase, accessToken: undefined, userId: undefined },
+                        firebase: {
+                          ...p.firebase,
+                          idToken: undefined,
+                          refreshToken: undefined,
+                          userId: undefined,
+                          expiresAt: undefined,
+                        },
                       }))
                     }
                     className="text-xs text-rose-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
@@ -302,57 +299,59 @@ npx wrangler deploy`}
 
               <div className="space-y-3">
                 <div>
-                  <label className="text-xs text-slate-400 block mb-1">Supabase Project URL</label>
+                  <label className="text-xs text-slate-400 block mb-1">Firebase Project ID</label>
                   <input
                     className="input-field font-mono text-xs"
-                    value={cfg.supabase.projectUrl}
-                    onChange={(e) => setCfg((p) => ({ ...p, supabase: { ...p.supabase, projectUrl: e.target.value } }))}
-                    placeholder="https://xxxx.supabase.co"
+                    value={cfg.firebase.projectId}
+                    onChange={(e) => setCfg((p) => ({ ...p, firebase: { ...p.firebase, projectId: e.target.value } }))}
+                    placeholder="e.g. lakshya-print-hub"
                   />
                 </div>
                 <div>
-                  <label className="text-xs text-slate-400 block mb-1">Supabase Anon (Public) Key</label>
+                  <label className="text-xs text-slate-400 block mb-1">Firebase Web API Key</label>
                   <input
                     type="password"
                     className="input-field font-mono text-xs"
-                    value={cfg.supabase.anonKey}
-                    onChange={(e) => setCfg((p) => ({ ...p, supabase: { ...p.supabase, anonKey: e.target.value } }))}
-                    placeholder="eyJhbGci..."
+                    value={cfg.firebase.apiKey}
+                    onChange={(e) => setCfg((p) => ({ ...p, firebase: { ...p.firebase, apiKey: e.target.value } }))}
+                    placeholder="AIzaSy..."
                   />
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
                     type="email"
                     className="input-field text-sm"
-                    value={cfg.supabase.email}
-                    onChange={(e) => setCfg((p) => ({ ...p, supabase: { ...p.supabase, email: e.target.value } }))}
+                    value={cfg.firebase.email}
+                    onChange={(e) => setCfg((p) => ({ ...p, firebase: { ...p.firebase, email: e.target.value } }))}
                     placeholder="Email"
                   />
                   <input
                     type="password"
                     className="input-field text-sm"
-                    value={supaPassword}
-                    onChange={(e) => setSupaPassword(e.target.value)}
-                    placeholder="Account Password"
+                    value={fbPassword}
+                    onChange={(e) => setFbPassword(e.target.value)}
+                    placeholder="Password (min 6)"
                   />
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <button onClick={(e) => handleSupaAuth('signin', e)} disabled={busy} className="btn-primary text-xs flex-1">
+                  <button onClick={(e) => handleFirebaseAuth('signin', e)} disabled={busy} className="btn-primary text-xs flex-1">
                     Login
                   </button>
-                  <button onClick={(e) => handleSupaAuth('signup', e)} disabled={busy} className="btn-secondary text-xs flex-1">
+                  <button onClick={(e) => handleFirebaseAuth('signup', e)} disabled={busy} className="btn-secondary text-xs flex-1">
                     Naya Account Banayein
                   </button>
                 </div>
-                {cfg.supabase.accessToken && (
+                {cfg.firebase.idToken && (
                   <div className="text-xs text-emerald-300 flex items-center gap-1.5">
-                    <CheckCircle2 className="w-4 h-4" /> Logged in as {cfg.supabase.email}
+                    <CheckCircle2 className="w-4 h-4" /> Logged in as {cfg.firebase.email}
                   </div>
                 )}
               </div>
 
-              <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 text-[11px] text-slate-400">
-                Setup: Supabase Dashboard → SQL Editor mein repo ki <code>cloud/supabase/schema.sql</code> file ek baar run karein.
+              <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 text-[11px] text-slate-400 space-y-1">
+                <div>1. Firebase Console → <strong>Authentication</strong> → Email/Password enable karein.</div>
+                <div>2. <strong>Firestore Database</strong> banayein aur repo ki <code>cloud/firebase/firestore.rules</code> Publish karein.</div>
+                <div>3. <strong>Project Settings</strong> se Project ID aur Web API Key yahan paste karein.</div>
               </div>
             </>
           )}

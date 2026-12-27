@@ -3,19 +3,21 @@ import { encryptBackupJson } from './crypto';
 import { logActivity } from '../db/database';
 import type { EncryptedBackupEnvelope } from '../types';
 
-export type CloudProvider = 'none' | 'cloudflare' | 'supabase';
+export type CloudProvider = 'none' | 'cloudflare' | 'firebase';
 
 export interface CloudflareSyncConfig {
   endpointUrl: string;
   apiToken: string;
 }
 
-export interface SupabaseSyncConfig {
-  projectUrl: string;
-  anonKey: string;
+export interface FirebaseSyncConfig {
+  apiKey: string;
+  projectId: string;
   email: string;
-  accessToken?: string;
+  idToken?: string;
+  refreshToken?: string;
   userId?: string;
+  expiresAt?: number; // unix ms
 }
 
 export interface CloudSyncConfig {
@@ -23,7 +25,7 @@ export interface CloudSyncConfig {
   deviceLabel: string;
   lastSyncedAt?: string;
   cloudflare: CloudflareSyncConfig;
-  supabase: SupabaseSyncConfig;
+  firebase: FirebaseSyncConfig;
 }
 
 export interface CloudVersionItem {
@@ -34,19 +36,23 @@ export interface CloudVersionItem {
   device_label?: string | null;
 }
 
-const STORAGE_KEY = 'lph_cloud_sync_config_v1';
+const STORAGE_KEY = 'lph_cloud_sync_config_v2';
+const FIRESTORE_CHUNK_SIZE = 700_000; // Safe below Firestore 1 MiB document limit
 
 export function defaultCloudConfig(): CloudSyncConfig {
   return {
     provider: 'cloudflare',
-    deviceLabel: typeof navigator !== 'undefined' && /mobile/i.test(navigator.userAgent) ? 'Phone Browser' : 'Desktop Browser',
+    deviceLabel:
+      typeof navigator !== 'undefined' && /mobile/i.test(navigator.userAgent)
+        ? 'Phone Browser'
+        : 'Desktop Browser',
     cloudflare: {
       endpointUrl: 'https://lakshya-print-hub-sync.satwindersinghasr2.workers.dev',
       apiToken: '',
     },
-    supabase: {
-      projectUrl: '',
-      anonKey: '',
+    firebase: {
+      apiKey: '',
+      projectId: '',
       email: '',
     },
   };
@@ -59,19 +65,22 @@ export function loadCloudConfig(): CloudSyncConfig {
     const parsed = JSON.parse(raw) as Partial<CloudSyncConfig>;
     const def = defaultCloudConfig();
     return {
-      provider: parsed.provider === 'supabase' || parsed.provider === 'none' ? parsed.provider : 'cloudflare',
+      provider:
+        parsed.provider === 'firebase' || parsed.provider === 'none' ? parsed.provider : 'cloudflare',
       deviceLabel: parsed.deviceLabel || def.deviceLabel,
       lastSyncedAt: parsed.lastSyncedAt,
       cloudflare: {
         endpointUrl: parsed.cloudflare?.endpointUrl ?? def.cloudflare.endpointUrl,
         apiToken: parsed.cloudflare?.apiToken ?? '',
       },
-      supabase: {
-        projectUrl: parsed.supabase?.projectUrl ?? '',
-        anonKey: parsed.supabase?.anonKey ?? '',
-        email: parsed.supabase?.email ?? '',
-        accessToken: parsed.supabase?.accessToken,
-        userId: parsed.supabase?.userId,
+      firebase: {
+        apiKey: parsed.firebase?.apiKey ?? '',
+        projectId: parsed.firebase?.projectId ?? '',
+        email: parsed.firebase?.email ?? '',
+        idToken: parsed.firebase?.idToken,
+        refreshToken: parsed.firebase?.refreshToken,
+        userId: parsed.firebase?.userId,
+        expiresAt: parsed.firebase?.expiresAt,
       },
     };
   } catch {
@@ -87,39 +96,112 @@ export function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
 
-// ---------- Supabase Auth REST ----------
+export function splitIntoChunks(text: string, size = FIRESTORE_CHUNK_SIZE): string[] {
+  const chunks: string[] = [];
+  for (let i = 0; i < text.length; i += size) {
+    chunks.push(text.slice(i, i + size));
+  }
+  return chunks.length ? chunks : [''];
+}
 
-export async function supabaseSignUp(projectUrl: string, anonKey: string, email: string, password: string) {
-  const base = normalizeBaseUrl(projectUrl);
-  const res = await fetch(`${base}/auth/v1/signup`, {
-    method: 'POST',
-    headers: { apikey: anonKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
-  });
+// ---------- Firebase Auth REST ----------
+
+function mapFirebaseAuthError(code?: string): string {
+  switch (code) {
+    case 'EMAIL_EXISTS':
+      return 'Yeh email pehle se registered hai. Login dabayein.';
+    case 'EMAIL_NOT_FOUND':
+    case 'INVALID_PASSWORD':
+    case 'INVALID_LOGIN_CREDENTIALS':
+      return 'Galat email ya password.';
+    case 'WEAK_PASSWORD : Password should be at least 6 characters':
+      return 'Password kam se kam 6 akshar ka rakhein.';
+    case 'OPERATION_NOT_ALLOWED':
+      return 'Firebase Console mein Email/Password Sign-in enable karein.';
+    default:
+      return code || 'Firebase Auth error';
+  }
+}
+
+export async function firebaseSignUp(apiKey: string, email: string, password: string) {
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey.trim())}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email.trim(), password, returnSecureToken: true }),
+    },
+  );
   const data = await res.json();
-  if (!res.ok) throw new Error(data?.msg || data?.error_description || data?.message || 'Supabase sign-up failed');
+  if (!res.ok) throw new Error(mapFirebaseAuthError(data?.error?.message));
   return {
-    accessToken: data?.access_token as string | undefined,
-    userId: (data?.user?.id ?? data?.id) as string | undefined,
-    needsConfirmation: !data?.access_token,
+    idToken: data.idToken as string,
+    refreshToken: data.refreshToken as string,
+    userId: data.localId as string,
+    expiresAt: Date.now() + Number(data.expiresIn || 3600) * 1000,
   };
 }
 
-export async function supabaseSignIn(projectUrl: string, anonKey: string, email: string, password: string) {
-  const base = normalizeBaseUrl(projectUrl);
-  const res = await fetch(`${base}/auth/v1/token?grant_type=password`, {
-    method: 'POST',
-    headers: { apikey: anonKey, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email, password }),
-  });
+export async function firebaseSignIn(apiKey: string, email: string, password: string) {
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(apiKey.trim())}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email.trim(), password, returnSecureToken: true }),
+    },
+  );
   const data = await res.json();
-  if (!res.ok || !data?.access_token) {
-    throw new Error(data?.error_description || data?.msg || 'Login failed. Email/password check karein.');
-  }
+  if (!res.ok) throw new Error(mapFirebaseAuthError(data?.error?.message));
   return {
-    accessToken: data.access_token as string,
-    userId: data.user?.id as string,
+    idToken: data.idToken as string,
+    refreshToken: data.refreshToken as string,
+    userId: data.localId as string,
+    expiresAt: Date.now() + Number(data.expiresIn || 3600) * 1000,
   };
+}
+
+async function ensureFreshFirebaseToken(cfg: CloudSyncConfig): Promise<CloudSyncConfig> {
+  const fb = cfg.firebase;
+  if (!fb.apiKey || !fb.projectId) {
+    throw new Error('Firebase Web API Key aur Project ID dono bharein.');
+  }
+  if (!fb.idToken || !fb.userId) {
+    throw new Error('Pehle Firebase mein Login karein.');
+  }
+  // Refresh if expiring within 2 minutes
+  if (fb.expiresAt && Date.now() > fb.expiresAt - 120_000 && fb.refreshToken) {
+    const res = await fetch(
+      `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(fb.apiKey.trim())}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: fb.refreshToken,
+        }).toString(),
+      },
+    );
+    const data = await res.json();
+    if (!res.ok) throw new Error('Firebase session expire ho gaya. Dobara Login karein.');
+    const updated: CloudSyncConfig = {
+      ...cfg,
+      firebase: {
+        ...fb,
+        idToken: data.id_token,
+        refreshToken: data.refresh_token || fb.refreshToken,
+        userId: data.user_id || fb.userId,
+        expiresAt: Date.now() + Number(data.expires_in || 3600) * 1000,
+      },
+    };
+    saveCloudConfig(updated);
+    return updated;
+  }
+  return cfg;
+}
+
+function firestoreBase(projectId: string): string {
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId.trim())}/databases/(default)/documents`;
 }
 
 // ---------- Unified Cloud Operations ----------
@@ -141,19 +223,17 @@ export async function testCloudConnection(cfg: CloudSyncConfig): Promise<{ ok: b
     };
   }
 
-  if (cfg.provider === 'supabase') {
-    const base = normalizeBaseUrl(cfg.supabase.projectUrl);
-    if (!base || !cfg.supabase.anonKey.trim() || !cfg.supabase.accessToken) {
-      throw new Error('Supabase URL, Anon Key daalein aur pehle Login karein.');
-    }
-    const res = await fetch(`${base}/rest/v1/lph_sync_snapshots?select=id&limit=1`, {
-      headers: {
-        apikey: cfg.supabase.anonKey.trim(),
-        Authorization: `Bearer ${cfg.supabase.accessToken}`,
-      },
+  if (cfg.provider === 'firebase') {
+    const fresh = await ensureFreshFirebaseToken(cfg);
+    const url = `${firestoreBase(fresh.firebase.projectId)}/users/${fresh.firebase.userId}/snapshots?pageSize=1`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${fresh.firebase.idToken}` },
     });
-    if (!res.ok) throw new Error(`Supabase HTTP ${res.status} — schema.sql run hua hai kya check karein.`);
-    return { ok: true, message: 'Supabase connected & authenticated!' };
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err?.error?.message || `Firestore HTTP ${res.status} — firestore.rules publish kiye hain kya check karein.`);
+    }
+    return { ok: true, message: 'Firebase Auth + Firestore connected!' };
   }
 
   throw new Error('Pehle cloud provider chunein.');
@@ -170,21 +250,29 @@ export async function listCloudVersions(cfg: CloudSyncConfig): Promise<CloudVers
     return (data.versions ?? []) as CloudVersionItem[];
   }
 
-  if (cfg.provider === 'supabase') {
-    const base = normalizeBaseUrl(cfg.supabase.projectUrl);
-    if (!cfg.supabase.accessToken) return [];
-    const res = await fetch(
-      `${base}/rest/v1/lph_sync_snapshots?select=id,created_at,byte_size,device_label&order=created_at.desc&limit=10`,
-      {
-        headers: {
-          apikey: cfg.supabase.anonKey.trim(),
-          Authorization: `Bearer ${cfg.supabase.accessToken}`,
-        },
-      },
-    );
+  if (cfg.provider === 'firebase') {
+    if (!cfg.firebase.idToken || !cfg.firebase.userId) return [];
+    const fresh = await ensureFreshFirebaseToken(cfg);
+    const url = `${firestoreBase(fresh.firebase.projectId)}/users/${fresh.firebase.userId}/snapshots?pageSize=20`;
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${fresh.firebase.idToken}` },
+    });
     const data = await res.json();
-    if (!res.ok) throw new Error(data?.message || 'Supabase history load nahi hui');
-    return (data ?? []) as CloudVersionItem[];
+    if (!res.ok) throw new Error(data?.error?.message || 'Firebase history load nahi hui');
+    const docs = (data.documents ?? []) as Array<{
+      name: string;
+      fields?: Record<string, { stringValue?: string; integerValue?: string }>;
+    }>;
+    return docs
+      .map((d) => ({
+        id: d.name.split('/').pop() || d.name,
+        created_at: d.fields?.createdAt?.stringValue || new Date().toISOString(),
+        byte_size: Number(d.fields?.byteSize?.integerValue || 0),
+        storage: 'firestore',
+        device_label: d.fields?.deviceLabel?.stringValue || 'Browser',
+      }))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .slice(0, 10);
   }
 
   return [];
@@ -200,7 +288,8 @@ export async function pushCloudSync(
 
   const payload = await exportDatabasePayload();
   const envelope: EncryptedBackupEnvelope = await encryptBackupJson(JSON.stringify(payload), passphrase);
-  const byteSize = new TextEncoder().encode(JSON.stringify(envelope)).byteLength;
+  const serialized = JSON.stringify(envelope);
+  const byteSize = new TextEncoder().encode(serialized).byteLength;
 
   if (cfg.provider === 'cloudflare') {
     const base = normalizeBaseUrl(cfg.cloudflare.endpointUrl);
@@ -227,37 +316,71 @@ export async function pushCloudSync(
     return { id: data.id, byteSize, syncedAt };
   }
 
-  if (cfg.provider === 'supabase') {
-    const base = normalizeBaseUrl(cfg.supabase.projectUrl);
-    if (!cfg.supabase.accessToken || !cfg.supabase.userId) {
-      throw new Error('Pehle Supabase mein Login karein.');
+  if (cfg.provider === 'firebase') {
+    const fresh = await ensureFreshFirebaseToken(cfg);
+    const chunks = splitIntoChunks(serialized, FIRESTORE_CHUNK_SIZE);
+    if (chunks.length > 60) {
+      throw new Error('Snapshot bahut bada hai (>42 MB encrypted). Kuch purani files Vault se hatayein.');
     }
-    const res = await fetch(`${base}/rest/v1/lph_sync_snapshots`, {
+
+    const snapId = `snap_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+    const syncedAt = new Date().toISOString();
+    const base = firestoreBase(fresh.firebase.projectId);
+    const snapUrl = `${base}/users/${fresh.firebase.userId}/snapshots?documentId=${encodeURIComponent(snapId)}`;
+
+    const metaRes = await fetch(snapUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        apikey: cfg.supabase.anonKey.trim(),
-        Authorization: `Bearer ${cfg.supabase.accessToken}`,
-        Prefer: 'return=representation',
+        Authorization: `Bearer ${fresh.firebase.idToken}`,
       },
       body: JSON.stringify({
-        user_id: cfg.supabase.userId,
-        byte_size: byteSize,
-        device_label: cfg.deviceLabel || 'Browser',
-        envelope,
+        fields: {
+          userId: { stringValue: fresh.firebase.userId! },
+          createdAt: { stringValue: syncedAt },
+          byteSize: { integerValue: String(byteSize) },
+          deviceLabel: { stringValue: (cfg.deviceLabel || 'Browser').slice(0, 100) },
+          chunkCount: { integerValue: String(chunks.length) },
+          app: { stringValue: 'lakshya-print-hub-encrypted' },
+          version: { integerValue: '1' },
+        },
       }),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data?.message || `Supabase upload failed (HTTP ${res.status})`);
-    const row = Array.isArray(data) ? data[0] : data;
-    const syncedAt = row?.created_at || new Date().toISOString();
+    if (!metaRes.ok) {
+      const err = await metaRes.json().catch(() => ({}));
+      throw new Error(err?.error?.message || `Firestore upload failed (HTTP ${metaRes.status})`);
+    }
+
+    for (let i = 0; i < chunks.length; i++) {
+      const chunkRes = await fetch(
+        `${base}/users/${fresh.firebase.userId}/snapshots/${snapId}/chunks?documentId=chunk_${String(i).padStart(3, '0')}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${fresh.firebase.idToken}`,
+          },
+          body: JSON.stringify({
+            fields: {
+              index: { integerValue: String(i) },
+              data: { stringValue: chunks[i] },
+            },
+          }),
+        },
+      );
+      if (!chunkRes.ok) {
+        const err = await chunkRes.json().catch(() => ({}));
+        throw new Error(err?.error?.message || `Firestore chunk ${i} upload fail hua`);
+      }
+    }
+
     await logActivity({
       kind: 'cloud',
-      action: 'Supabase Sync Upload hua (Encrypted)',
-      detail: `${cfg.deviceLabel} · ${Math.ceil(byteSize / 1024)} KB`,
+      action: 'Firebase Sync Upload hua (Encrypted)',
+      detail: `${cfg.deviceLabel} · ${Math.ceil(byteSize / 1024)} KB · ${chunks.length} chunk${chunks.length === 1 ? '' : 's'}`,
       page: 'cloud-sync',
     });
-    return { id: String(row?.id ?? ''), byteSize, syncedAt };
+    return { id: snapId, byteSize, syncedAt };
   }
 
   throw new Error('Provider select karein.');
@@ -272,7 +395,7 @@ export async function pullCloudSync(
     throw new Error('Decrypt karne ke liye apna Encryption Passphrase daalein.');
   }
 
-  let envelope: EncryptedBackupEnvelope | null = null;
+  let envelopeText: string | null = null;
   let syncedAt = new Date().toISOString();
 
   if (cfg.provider === 'cloudflare') {
@@ -283,38 +406,43 @@ export async function pullCloudSync(
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error || `Download failed (HTTP ${res.status})`);
-    envelope = data.envelope as EncryptedBackupEnvelope;
+    envelopeText = JSON.stringify(data.envelope);
     syncedAt = data.created_at || syncedAt;
-  } else if (cfg.provider === 'supabase') {
-    const base = normalizeBaseUrl(cfg.supabase.projectUrl);
-    if (!cfg.supabase.accessToken) throw new Error('Pehle Supabase mein Login karein.');
-    const filter = options.versionId
-      ? `id=eq.${encodeURIComponent(options.versionId)}`
-      : 'order=created_at.desc&limit=1';
-    const res = await fetch(`${base}/rest/v1/lph_sync_snapshots?select=id,created_at,envelope&${filter}`, {
-      headers: {
-        apikey: cfg.supabase.anonKey.trim(),
-        Authorization: `Bearer ${cfg.supabase.accessToken}`,
-      },
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data?.message || `Supabase download failed (HTTP ${res.status})`);
-    const row = Array.isArray(data) ? data[0] : null;
-    if (!row?.envelope) throw new Error('Supabase mein abhi koi snapshot nahi mila.');
-    envelope = row.envelope as EncryptedBackupEnvelope;
-    syncedAt = row.created_at || syncedAt;
+  } else if (cfg.provider === 'firebase') {
+    const fresh = await ensureFreshFirebaseToken(cfg);
+    let targetId = options.versionId;
+    if (!targetId) {
+      const list = await listCloudVersions(fresh);
+      if (list.length === 0) throw new Error('Firebase mein abhi koi snapshot nahi mila.');
+      targetId = list[0].id;
+      syncedAt = list[0].created_at;
+    }
+
+    const base = firestoreBase(fresh.firebase.projectId);
+    const chunksRes = await fetch(
+      `${base}/users/${fresh.firebase.userId}/snapshots/${encodeURIComponent(targetId)}/chunks?pageSize=100`,
+      { headers: { Authorization: `Bearer ${fresh.firebase.idToken}` } },
+    );
+    const data = await chunksRes.json();
+    if (!chunksRes.ok) throw new Error(data?.error?.message || 'Firestore chunks load nahi hue');
+    const docs = (data.documents ?? []) as Array<{
+      fields?: { index?: { integerValue?: string }; data?: { stringValue?: string } };
+    }>;
+    if (docs.length === 0) throw new Error('Snapshot chunks nahi mile.');
+    docs.sort((a, b) => Number(a.fields?.index?.integerValue || 0) - Number(b.fields?.index?.integerValue || 0));
+    envelopeText = docs.map((d) => d.fields?.data?.stringValue || '').join('');
   } else {
     throw new Error('Provider select karein.');
   }
 
-  const summary = await restoreFromJsonString(JSON.stringify(envelope), {
+  const summary = await restoreFromJsonString(envelopeText, {
     password: passphrase,
     mode: options.mode ?? 'merge',
   });
 
   await logActivity({
     kind: 'cloud',
-    action: `${cfg.provider === 'cloudflare' ? 'Cloudflare' : 'Supabase'} Sync Download hua`,
+    action: `${cfg.provider === 'cloudflare' ? 'Cloudflare' : 'Firebase'} Sync Download hua`,
     detail: `${summary.documents} docs · ${summary.records} records · ${options.mode ?? 'merge'}`,
     page: 'cloud-sync',
   });

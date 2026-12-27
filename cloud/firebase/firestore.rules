@@ -1,0 +1,177 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — Lakshya Print Hub (Zero-Knowledge Encrypted Sync)
+// ===============================================================
+//
+// This security rules file assumes the following data structures used by the
+// Firestore REST client:
+//
+// Collection: /users/{userId}/snapshots/{snapshotId}
+// Document ID: Client-generated snapshot ID (immutable once created)
+// Fields:
+//   - userId: string (required, immutable, 1..128 chars)
+//       Must equal the {userId} path parameter and request.auth.uid.
+//   - createdAt: string (required, immutable, ISO-8601 UTC/offset timestamp, 20..40 chars)
+//       Format-validated only (YYYY-MM-DDTHH:MM:SS[.fff](Z|±HH:MM)).
+//       NOTE: Firestore CEL regex validates format, not calendar logic (e.g., Feb 31).
+//   - byteSize: int (required, immutable, 0..26214400)
+//       Total encrypted snapshot payload size in bytes (max 25 MiB).
+//   - deviceLabel: string (required, immutable, 0..100 chars)
+//       Client-supplied display label for the syncing device.
+//   - chunkCount: int (required, immutable, 1..60)
+//       Number of ciphertext chunks belonging to this snapshot.
+//   - app: string (optional, immutable, literal 'lakshya-print-hub-encrypted')
+//       Application identifier tag.
+//   - version: int (optional, immutable, literal 1)
+//       Snapshot schema version.
+//
+// Subcollection: /users/{userId}/snapshots/{snapshotId}/chunks/{chunkId}
+// Document ID: Client-generated chunk ID (immutable once created)
+// Fields:
+//   - index: int (required, immutable, 0..59)
+//       Zero-based chunk sequence index.
+//   - data: string (required, immutable, 1..850000 chars)
+//       Encrypted ciphertext chunk (arbitrary string slice; safe under 1 MiB doc cap).
+//
+// Access & Lifecycle Notes:
+//   - Both snapshots and chunks are strictly private to the owning user
+//     (request.auth != null && request.auth.uid == userId).
+//   - Both snapshots and chunks are immutable: `update` is unconditionally denied.
+//     To modify data, clients create a new snapshot or delete old ones.
+//   - Chunk creation does not require parent snapshot `exists()` so REST clients
+//     may upload chunks before committing the parent snapshot metadata document
+//     (or delete the parent before deleting orphaned chunks).
+//   - All other paths (including /users/{userId} itself) are denied by default.
+//
+// Query Alignment:
+//   - Owner-scoped collection `list` queries on /users/{userId}/snapshots
+//     (e.g., ordered by createdAt desc with limit) and on
+//     /users/{userId}/snapshots/{snapshotId}/chunks (ordered by index asc)
+//     are allowed when request.auth.uid == userId.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Verify caller is authenticated via Firebase Auth.
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Verify caller owns the user-scoped path.
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify all required keys exist on the document map.
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Verify the document map contains no extraneous/unexpected keys.
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Validate a string value's type and character length bounds.
+    function isValidBoundedString(value, minLen, maxLen) {
+      return value is string &&
+        value.size() >= minLen &&
+        value.size() <= maxLen;
+    }
+
+    // Validate an integer value's strict type and inclusive range bounds.
+    function isValidIntRange(value, minVal, maxVal) {
+      return value is int &&
+        value >= minVal &&
+        value <= maxVal;
+    }
+
+    // Validate ISO-8601 timestamp string format with explicit timezone (Z or ±HH:MM).
+    // NOTE: Regex validates format only, not calendar validity.
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() >= 20 &&
+        dateStr.size() <= 40 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$");
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidSnapshot(data, userId) {
+      return hasRequiredFields(data, [
+               'userId',
+               'createdAt',
+               'byteSize',
+               'deviceLabel',
+               'chunkCount'
+             ]) &&
+             hasOnlyAllowedFields(data, [
+               'userId',
+               'createdAt',
+               'byteSize',
+               'deviceLabel',
+               'chunkCount',
+               'app',
+               'version'
+             ]) &&
+             isValidBoundedString(data.userId, 1, 128) &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             isValidDateString(data.createdAt) &&
+             isValidIntRange(data.byteSize, 0, 26214400) &&
+             isValidBoundedString(data.deviceLabel, 0, 100) &&
+             isValidIntRange(data.chunkCount, 1, 60) &&
+             (!('app' in data) ||
+               (data.app is string && data.app == 'lakshya-print-hub-encrypted')) &&
+             (!('version' in data) ||
+               (data.version is int && data.version == 1));
+    }
+
+    function isValidChunk(data) {
+      return hasRequiredFields(data, ['index', 'data']) &&
+             hasOnlyAllowedFields(data, ['index', 'data']) &&
+             isValidIntRange(data.index, 0, 59) &&
+             isValidBoundedString(data.data, 1, 850000);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /users/{userId}/snapshots/{snapshotId} {
+      // Only the owning user can read, list, create, or delete their snapshots.
+      allow get: if isOwner(userId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidSnapshot(request.resource.data, userId);
+      // Snapshots are immutable (including createdAt and userId).
+      // If `update` is ever enabled, it MUST call isValidSnapshot(...) and enforce
+      // immutability of createdAt, userId, and snapshot metadata via diff().affectedKeys().
+      allow update: if false;
+      allow delete: if isOwner(userId);
+
+      match /chunks/{chunkId} {
+        // Only the owning user can read, list, create, or delete their ciphertext chunks.
+        allow get: if isOwner(userId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidChunk(request.resource.data);
+        // Chunks are immutable; create a new snapshot or delete old chunks instead.
+        allow update: if false;
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // Default deny all other paths.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
