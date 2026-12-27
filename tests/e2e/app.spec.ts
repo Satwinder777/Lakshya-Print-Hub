@@ -10,7 +10,12 @@ test.describe('Lakshya Print Hub full feature audit & visual check', () => {
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');
+    // Gate 1: Login screen appears first when not signed in
+    await expect(page.getByRole('button', { name: /Continue with Google/i })).toBeVisible();
+    await page.screenshot({ path: `${SHOT_DIR}/07-auth-gate.png` });
+    await page.getByRole('button', { name: /Offline \/ Local Mode/i }).click();
     await expect(page.getByText('Namaste! Aaj ka kaam shuru karein')).toBeVisible();
+    await expect(page.getByRole('button', { name: /Login to Sync/i })).toBeVisible();
     await page.screenshot({ path: `${SHOT_DIR}/01-dashboard-desktop.png`, fullPage: true });
 
     const screens = [
@@ -42,6 +47,7 @@ test.describe('Lakshya Print Hub full feature audit & visual check', () => {
   test('adds entry, creates bill, checks Recent History & Command Palette', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/');
+    await page.getByRole('button', { name: /Offline \/ Local Mode/i }).click();
 
     // Add Claude record entry
     await page.getByRole('button', { name: /Add Entry/i }).first().click();
@@ -89,6 +95,7 @@ test.describe('Lakshya Print Hub full feature audit & visual check', () => {
   test('mobile viewport renders cleanly with bottom navigation', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/');
+    await page.getByRole('button', { name: /Offline \/ Local Mode/i }).click();
     await expect(page.getByText('Namaste! Aaj ka kaam shuru karein')).toBeVisible();
     await page.screenshot({ path: `${SHOT_DIR}/06-dashboard-mobile.png` });
   });

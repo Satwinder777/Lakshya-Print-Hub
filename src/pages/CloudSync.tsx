@@ -29,13 +29,18 @@ import {
   type CloudSyncConfig,
   type CloudVersionItem,
 } from '../utils/cloudSync';
+import {
+  clearStoredPassphrase,
+  getStoredPassphrase,
+  setStoredPassphrase,
+} from '../utils/autoSync';
 import { formatBytes, formatDateTime } from '../utils/format';
 import { useToast } from '../components/Toast';
 
 export function CloudSyncPage() {
   const { showToast } = useToast();
   const [cfg, setCfg] = useState<CloudSyncConfig>(() => loadCloudConfig());
-  const [passphrase, setPassphrase] = useState('');
+  const [passphrase, setPassphrase] = useState(() => getStoredPassphrase() || '');
   const [fbPassword, setFbPassword] = useState('');
   const [restoreMode, setRestoreMode] = useState<'merge' | 'replace'>('merge');
   const [versions, setVersions] = useState<CloudVersionItem[]>([]);
@@ -105,6 +110,7 @@ export function CloudSyncPage() {
   const handlePush = async () => {
     setBusy(true);
     try {
+      setStoredPassphrase(passphrase, true);
       const res = await pushCloudSync(cfg, passphrase);
       const next = { ...cfg, lastSyncedAt: res.syncedAt };
       setCfg(next);
@@ -120,6 +126,7 @@ export function CloudSyncPage() {
   const handlePull = async (versionId?: string) => {
     setBusy(true);
     try {
+      setStoredPassphrase(passphrase, true);
       const { summary, syncedAt } = await pullCloudSync(cfg, passphrase, { mode: restoreMode, versionId });
       const next = { ...cfg, lastSyncedAt: syncedAt };
       setCfg(next);
@@ -163,6 +170,7 @@ export function CloudSyncPage() {
 
   const handleFirebaseLogout = async () => {
     await firebaseSignOut();
+    clearStoredPassphrase();
     setCfg((p) => ({
       ...p,
       firebase: {

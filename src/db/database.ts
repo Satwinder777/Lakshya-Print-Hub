@@ -20,6 +20,7 @@ import {
 } from '../types';
 import { DEFAULT_RATES } from '../data/templates';
 import { nextJobNumberFromExisting, uid } from '../utils/format';
+import { scheduleAutoCloudSync } from '../utils/autoSync';
 
 export class PrintHubDB extends Dexie {
   categories!: Table<CategoryItem, string>;
@@ -141,6 +142,10 @@ export async function logActivity(input: {
   if (count > 500) {
     const oldest = await db.activityLog.orderBy('timestamp').limit(count - 500).primaryKeys();
     await db.activityLog.bulkDelete(oldest);
+  }
+  // Automatically sync every event to encrypted cloud storage (avoid loop on cloud logs)
+  if (input.kind !== 'cloud') {
+    scheduleAutoCloudSync(input.action);
   }
   return item;
 }

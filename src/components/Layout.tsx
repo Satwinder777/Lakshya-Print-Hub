@@ -22,8 +22,10 @@ import {
   Lock,
   AlertTriangle,
   Search,
+  RefreshCw,
 } from 'lucide-react';
 import type { PageId } from '../types';
+import type { AutoSyncSnapshot } from '../utils/autoSync';
 
 export interface NavItem {
   id: PageId;
@@ -79,6 +81,9 @@ interface LayoutProps {
   backupDueDays: number | null;
   hasPin: boolean;
   onLock: () => void;
+  syncStatus: AutoSyncSnapshot;
+  isSignedIn: boolean;
+  onOpenAuth: () => void;
   children: ReactNode;
 }
 
@@ -91,6 +96,9 @@ export function Layout({
   backupDueDays,
   hasPin,
   onLock,
+  syncStatus,
+  isSignedIn,
+  onOpenAuth,
   children,
 }: LayoutProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -212,6 +220,42 @@ export function Layout({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {/* Live Auto-Sync / Login Status Pill */}
+            <button
+              onClick={() => (isSignedIn ? onNavigate('cloud-sync') : onOpenAuth())}
+              className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] rounded-xl text-[11px] font-semibold border transition cursor-pointer ${
+                !isSignedIn
+                  ? 'bg-amber-500/12 border-amber-500/35 text-amber-200 hover:bg-amber-500/20'
+                  : syncStatus.state === 'syncing' || syncStatus.state === 'pending'
+                    ? 'bg-cyan-500/15 border-cyan-400/35 text-cyan-200'
+                    : syncStatus.state === 'error'
+                      ? 'bg-rose-500/15 border-rose-500/35 text-rose-200'
+                      : syncStatus.state === 'locked'
+                        ? 'bg-amber-500/12 border-amber-500/35 text-amber-200'
+                        : 'bg-emerald-500/12 border-emerald-500/35 text-emerald-200'
+              }`}
+              title={syncStatus.lastError || syncStatus.lastReason || 'Cloud Sync Status'}
+            >
+              {syncStatus.state === 'syncing' ? (
+                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Cloud className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {!isSignedIn
+                  ? 'Login to Sync'
+                  : syncStatus.state === 'syncing'
+                    ? 'Syncing...'
+                    : syncStatus.state === 'pending'
+                      ? 'Saving...'
+                      : syncStatus.state === 'error'
+                        ? 'Sync Error'
+                        : syncStatus.state === 'locked'
+                          ? 'Unlock Sync'
+                          : 'Auto-Synced'}
+              </span>
+            </button>
+
             <button
               onClick={onOpenSearch}
               className="btn-secondary !px-3 text-xs text-slate-300"
