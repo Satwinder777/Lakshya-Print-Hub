@@ -1,7 +1,13 @@
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
 import { exportDatabasePayload, restoreFromJsonString, type RestoreSummary } from './backup';
 import { encryptBackupJson } from './crypto';
 import { logActivity } from '../db/database';
-import { firebaseConfig } from '../firebase/config';
+import { firebaseAuth, firebaseConfig, googleProvider } from '../firebase/config';
 import type { EncryptedBackupEnvelope } from '../types';
 
 export type CloudProvider = 'none' | 'cloudflare' | 'firebase';
@@ -15,6 +21,8 @@ export interface FirebaseSyncConfig {
   apiKey: string;
   projectId: string;
   email: string;
+  displayName?: string;
+  authProvider?: 'email' | 'google';
   idToken?: string;
   refreshToken?: string;
   userId?: string;
@@ -78,6 +86,8 @@ export function loadCloudConfig(): CloudSyncConfig {
         apiKey: parsed.firebase?.apiKey || def.firebase.apiKey,
         projectId: parsed.firebase?.projectId || def.firebase.projectId,
         email: parsed.firebase?.email ?? '',
+        displayName: parsed.firebase?.displayName,
+        authProvider: parsed.firebase?.authProvider,
         idToken: parsed.firebase?.idToken,
         refreshToken: parsed.firebase?.refreshToken,
         userId: parsed.firebase?.userId,
@@ -105,26 +115,84 @@ export function splitIntoChunks(text: string, size = FIRESTORE_CHUNK_SIZE): stri
   return chunks.length ? chunks : [''];
 }
 
-// ---------- Firebase Auth REST ----------
+// ---------- Firebase Auth (Email/Password + Google) ----------
 
 function mapFirebaseAuthError(code?: string): string {
   switch (code) {
     case 'EMAIL_EXISTS':
+    case 'auth/email-already-in-use':
       return 'Yeh email pehle se registered hai. Login dabayein.';
     case 'EMAIL_NOT_FOUND':
     case 'INVALID_PASSWORD':
     case 'INVALID_LOGIN_CREDENTIALS':
+    case 'auth/invalid-credential':
+    case 'auth/user-not-found':
+    case 'auth/wrong-password':
       return 'Galat email ya password.';
     case 'WEAK_PASSWORD : Password should be at least 6 characters':
+    case 'auth/weak-password':
       return 'Password kam se kam 6 akshar ka rakhein.';
     case 'OPERATION_NOT_ALLOWED':
-      return 'Firebase Console mein Email/Password Sign-in enable karein.';
+    case 'auth/operation-not-allowed':
+      return 'Firebase Console mein yeh Sign-in method enable karein.';
+    case 'auth/popup-closed-by-user':
+      return 'Google Sign-In popup band ho gaya. Dobara try karein.';
+    case 'auth/popup-blocked':
+      return 'Browser ne popup block kiya. Popup allow karke dobara click karein.';
+    case 'auth/unauthorized-domain':
+      return 'Firebase Console → Authentication → Settings → Authorized domains mein lakshya-print-hub.pages.dev add karein.';
     default:
       return code || 'Firebase Auth error';
   }
 }
 
+export async function firebaseGoogleSignIn() {
+  try {
+    const cred = await signInWithPopup(firebaseAuth, googleProvider);
+    const idToken = await cred.user.getIdToken();
+    return {
+      idToken,
+      refreshToken: cred.user.refreshToken,
+      userId: cred.user.uid,
+      email: cred.user.email || '',
+      displayName: cred.user.displayName || undefined,
+      authProvider: 'google' as const,
+      expiresAt: Date.now() + 55 * 60 * 1000,
+    };
+  } catch (err) {
+    const code = (err as { code?: string; message?: string })?.code || (err as { message?: string })?.message;
+    throw new Error(mapFirebaseAuthError(code));
+  }
+}
+
+export async function firebaseSignOut(): Promise<void> {
+  try {
+    await signOut(firebaseAuth);
+  } catch {
+    // ignore if signed out already
+  }
+}
+
 export async function firebaseSignUp(apiKey: string, email: string, password: string) {
+  // Use official Firebase Auth SDK for the default lakshya-print-hub project
+  if (!apiKey || apiKey.trim() === firebaseConfig.apiKey) {
+    try {
+      const cred = await createUserWithEmailAndPassword(firebaseAuth, email.trim(), password);
+      const idToken = await cred.user.getIdToken();
+      return {
+        idToken,
+        refreshToken: cred.user.refreshToken,
+        userId: cred.user.uid,
+        email: cred.user.email || email.trim(),
+        displayName: cred.user.displayName || undefined,
+        authProvider: 'email' as const,
+        expiresAt: Date.now() + 55 * 60 * 1000,
+      };
+    } catch (err) {
+      const code = (err as { code?: string; message?: string })?.code || (err as { message?: string })?.message;
+      throw new Error(mapFirebaseAuthError(code));
+    }
+  }
   const res = await fetch(
     `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey.trim())}`,
     {
@@ -139,11 +207,32 @@ export async function firebaseSignUp(apiKey: string, email: string, password: st
     idToken: data.idToken as string,
     refreshToken: data.refreshToken as string,
     userId: data.localId as string,
+    email: email.trim(),
+    displayName: undefined,
+    authProvider: 'email' as const,
     expiresAt: Date.now() + Number(data.expiresIn || 3600) * 1000,
   };
 }
 
 export async function firebaseSignIn(apiKey: string, email: string, password: string) {
+  if (!apiKey || apiKey.trim() === firebaseConfig.apiKey) {
+    try {
+      const cred = await signInWithEmailAndPassword(firebaseAuth, email.trim(), password);
+      const idToken = await cred.user.getIdToken();
+      return {
+        idToken,
+        refreshToken: cred.user.refreshToken,
+        userId: cred.user.uid,
+        email: cred.user.email || email.trim(),
+        displayName: cred.user.displayName || undefined,
+        authProvider: 'email' as const,
+        expiresAt: Date.now() + 55 * 60 * 1000,
+      };
+    } catch (err) {
+      const code = (err as { code?: string; message?: string })?.code || (err as { message?: string })?.message;
+      throw new Error(mapFirebaseAuthError(code));
+    }
+  }
   const res = await fetch(
     `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(apiKey.trim())}`,
     {
@@ -158,6 +247,9 @@ export async function firebaseSignIn(apiKey: string, email: string, password: st
     idToken: data.idToken as string,
     refreshToken: data.refreshToken as string,
     userId: data.localId as string,
+    email: email.trim(),
+    displayName: undefined,
+    authProvider: 'email' as const,
     expiresAt: Date.now() + Number(data.expiresIn || 3600) * 1000,
   };
 }
@@ -166,6 +258,23 @@ async function ensureFreshFirebaseToken(cfg: CloudSyncConfig): Promise<CloudSync
   const fb = cfg.firebase;
   if (!fb.apiKey || !fb.projectId) {
     throw new Error('Firebase Web API Key aur Project ID dono bharein.');
+  }
+  // Prefer live Firebase SDK session when available (handles Google + Email auto-refresh!)
+  if (firebaseAuth.currentUser && fb.projectId.trim() === firebaseConfig.projectId) {
+    const idToken = await firebaseAuth.currentUser.getIdToken();
+    const updated: CloudSyncConfig = {
+      ...cfg,
+      firebase: {
+        ...fb,
+        idToken,
+        userId: firebaseAuth.currentUser.uid,
+        email: firebaseAuth.currentUser.email || fb.email,
+        displayName: firebaseAuth.currentUser.displayName || fb.displayName,
+        expiresAt: Date.now() + 55 * 60 * 1000,
+      },
+    };
+    saveCloudConfig(updated);
+    return updated;
   }
   if (!fb.idToken || !fb.userId) {
     throw new Error('Pehle Firebase mein Login karein.');

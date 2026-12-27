@@ -12,8 +12,12 @@ import {
   Flame,
   Server,
 } from 'lucide-react';
+import { onAuthStateChanged } from 'firebase/auth';
+import { firebaseAuth, firebaseConfig } from '../firebase/config';
 import {
+  firebaseGoogleSignIn,
   firebaseSignIn,
+  firebaseSignOut,
   firebaseSignUp,
   listCloudVersions,
   loadCloudConfig,
@@ -41,6 +45,30 @@ export function CloudSyncPage() {
   useEffect(() => {
     saveCloudConfig(cfg);
   }, [cfg]);
+
+  // Keep Firebase Auth SDK session synced automatically (Google + Email)
+  useEffect(() => {
+    const unsub = onAuthStateChanged(firebaseAuth, async (user) => {
+      if (user && cfg.firebase.projectId === firebaseConfig.projectId) {
+        const idToken = await user.getIdToken();
+        setCfg((prev) => ({
+          ...prev,
+          firebase: {
+            ...prev.firebase,
+            idToken,
+            refreshToken: user.refreshToken,
+            userId: user.uid,
+            email: user.email || prev.firebase.email,
+            displayName: user.displayName || undefined,
+            authProvider: user.providerData.some((p) => p.providerId === 'google.com') ? 'google' : 'email',
+            expiresAt: Date.now() + 55 * 60 * 1000,
+          },
+        }));
+      }
+    });
+    return () => unsub();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const setProvider = (provider: CloudProvider) => {
     setCfg((prev) => ({ ...prev, provider }));
@@ -103,6 +131,54 @@ export function CloudSyncPage() {
     }
   };
 
+  const handleGoogleLogin = async () => {
+    setBusy(true);
+    try {
+      const res = await firebaseGoogleSignIn();
+      const next: CloudSyncConfig = {
+        ...cfg,
+        provider: 'firebase',
+        firebase: {
+          ...cfg.firebase,
+          apiKey: firebaseConfig.apiKey,
+          projectId: firebaseConfig.projectId,
+          email: res.email,
+          displayName: res.displayName,
+          authProvider: res.authProvider,
+          idToken: res.idToken,
+          refreshToken: res.refreshToken,
+          userId: res.userId,
+          expiresAt: res.expiresAt,
+        },
+      };
+      setCfg(next);
+      showToast(`Google login successful! (${res.email})`);
+      await refreshVersions(next);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Google Sign-In fail hua', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleFirebaseLogout = async () => {
+    await firebaseSignOut();
+    setCfg((p) => ({
+      ...p,
+      firebase: {
+        ...p.firebase,
+        idToken: undefined,
+        refreshToken: undefined,
+        userId: undefined,
+        displayName: undefined,
+        authProvider: undefined,
+        expiresAt: undefined,
+      },
+    }));
+    setVersions([]);
+    showToast('Logout ho gaya', 'info');
+  };
+
   const handleFirebaseAuth = async (mode: 'signin' | 'signup', e: FormEvent) => {
     e.preventDefault();
     if (!cfg.firebase.apiKey || !cfg.firebase.projectId || !cfg.firebase.email || !fbPassword) {
@@ -119,6 +195,9 @@ export function CloudSyncPage() {
         ...cfg,
         firebase: {
           ...cfg.firebase,
+          email: res.email || cfg.firebase.email,
+          displayName: res.displayName,
+          authProvider: res.authProvider,
           idToken: res.idToken,
           refreshToken: res.refreshToken,
           userId: res.userId,
@@ -278,24 +357,46 @@ npx wrangler deploy`}
                 </h3>
                 {cfg.firebase.idToken && (
                   <button
-                    onClick={() =>
-                      setCfg((p) => ({
-                        ...p,
-                        firebase: {
-                          ...p.firebase,
-                          idToken: undefined,
-                          refreshToken: undefined,
-                          userId: undefined,
-                          expiresAt: undefined,
-                        },
-                      }))
-                    }
+                    onClick={handleFirebaseLogout}
                     className="text-xs text-rose-300 hover:underline inline-flex items-center gap-1 cursor-pointer"
                   >
                     <LogOut className="w-3.5 h-3.5" /> Logout
                   </button>
                 )}
               </div>
+
+              {/* Continue with Google Button */}
+              {!cfg.firebase.idToken ? (
+                <div className="space-y-3">
+                  <button
+                    type="button"
+                    onClick={handleGoogleLogin}
+                    disabled={busy}
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-semibold text-sm flex items-center justify-center gap-2.5 shadow-md transition cursor-pointer disabled:opacity-60"
+                  >
+                    <svg viewBox="0 0 24 24" className="w-5 h-5" aria-hidden="true">
+                      <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+                      <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
+                      <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
+                      <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-5.01Z" />
+                    </svg>
+                    Continue with Google
+                  </button>
+                  <div className="flex items-center gap-3 text-[11px] text-slate-500">
+                    <span className="h-px flex-1 bg-slate-800" />
+                    <span>ya Email / Password se</span>
+                    <span className="h-px flex-1 bg-slate-800" />
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-xs text-emerald-100 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>
+                    Signed in as <strong>{cfg.firebase.displayName || cfg.firebase.email}</strong>{' '}
+                    ({cfg.firebase.authProvider === 'google' ? 'Google' : 'Email'})
+                  </span>
+                </div>
+              )}
 
               <div className="space-y-3">
                 <div>
@@ -349,9 +450,8 @@ npx wrangler deploy`}
               </div>
 
               <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 text-[11px] text-slate-400 space-y-1">
-                <div>1. Firebase Console → <strong>Authentication</strong> → Email/Password enable karein.</div>
+                <div>1. Google Sign-In ke liye: Firebase Console → <strong>Authentication → Settings → Authorized domains</strong> mein <code>lakshya-print-hub.pages.dev</code> add karein.</div>
                 <div>2. <strong>Firestore Database</strong> banayein aur repo ki <code>cloud/firebase/firestore.rules</code> Publish karein.</div>
-                <div>3. <strong>Project Settings</strong> se Project ID aur Web API Key yahan paste karein.</div>
               </div>
             </>
           )}
