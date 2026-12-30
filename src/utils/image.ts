@@ -242,3 +242,333 @@ export async function resizeToTargetKb(
     withinLimit: bestSize <= maxBytes,
   };
 }
+
+export type OutputImageFormat = 'image/jpeg' | 'image/png' | 'image/webp';
+
+export function extensionForFormat(format: OutputImageFormat): string {
+  if (format === 'image/png') return 'png';
+  if (format === 'image/webp') return 'webp';
+  return 'jpg';
+}
+
+/**
+ * Converts any image to JPG, PNG, or WebP and compresses it to fit within maxKb.
+ * - For JPG/WebP: binary searches encoder quality (and scales down if still over limit).
+ * - For PNG (lossless): iteratively scales down dimensions until it fits maxKb.
+ */
+export async function convertAndCompressImage(
+  src: string,
+  options: {
+    format: OutputImageFormat;
+    maxKb: number;
+    width?: number; // omit when keepOriginalRatio=true
+    height?: number;
+    fitMode?: 'cover' | 'contain';
+    bgColor?: string;
+    brightness?: number;
+    contrast?: number;
+  },
+): Promise<{
+  dataUrl: string;
+  sizeBytes: number;
+  quality: number;
+  withinLimit: boolean;
+  outWidth: number;
+  outHeight: number;
+}> {
+  const img = await loadImage(src);
+  const baseW = options.width && options.width >= 20 ? Math.round(options.width) : img.naturalWidth;
+  const baseH = options.height && options.height >= 20 ? Math.round(options.height) : img.naturalHeight;
+  const maxBytes = Math.max(2, options.maxKb) * 1024;
+  const b = options.brightness ?? 100;
+  const c = options.contrast ?? 100;
+  const mode = options.fitMode ?? 'contain';
+
+  const drawToCanvas = (w: number, h: number) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(16, Math.round(w));
+    canvas.height = Math.max(16, Math.round(h));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas unavailable');
+
+    if (options.format === 'image/jpeg' || (options.bgColor && options.bgColor !== 'transparent')) {
+      ctx.fillStyle = options.bgColor && options.bgColor !== 'transparent' ? options.bgColor : '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.filter = `brightness(${b}%) contrast(${c}%)`;
+
+    if (options.width && options.height) {
+      const scale =
+        mode === 'cover'
+          ? Math.max(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight)
+          : Math.min(canvas.width / img.naturalWidth, canvas.height / img.naturalHeight);
+      const dw = img.naturalWidth * scale;
+      const dh = img.naturalHeight * scale;
+      ctx.drawImage(img, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
+    } else {
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    }
+    ctx.filter = 'none';
+    return canvas;
+  };
+
+  if (options.format === 'image/png') {
+    let scale = 1;
+    let bestUrl = '';
+    let bestSize = Infinity;
+    let outW = baseW;
+    let outH = baseH;
+    for (let attempt = 0; attempt < 9; attempt++) {
+      const cnv = drawToCanvas(baseW * scale, baseH * scale);
+      const url = cnv.toDataURL('image/png');
+      const sz = dataUrlByteSize(url);
+      bestUrl = url;
+      bestSize = sz;
+      outW = cnv.width;
+      outH = cnv.height;
+      if (sz <= maxBytes) break;
+      scale *= Math.max(0.5, Math.min(0.85, Math.sqrt(maxBytes / sz) * 0.96));
+    }
+    return {
+      dataUrl: bestUrl,
+      sizeBytes: bestSize,
+      quality: 100,
+      withinLimit: bestSize <= maxBytes,
+      outWidth: outW,
+      outHeight: outH,
+    };
+  }
+
+  // Lossy JPG / WebP: binary search quality first, then gently scale down if needed
+  let scale = 1;
+  for (let pass = 0; pass < 4; pass++) {
+    const cnv = drawToCanvas(baseW * scale, baseH * scale);
+    let low = 0.08;
+    let high = 0.96;
+    let bestUrl = cnv.toDataURL(options.format, 0.85);
+    let bestSize = dataUrlByteSize(bestUrl);
+    let bestQ = 0.85;
+
+    if (bestSize <= maxBytes) {
+      low = 0.85;
+    } else {
+      high = 0.85;
+      bestUrl = cnv.toDataURL(options.format, low);
+      bestSize = dataUrlByteSize(bestUrl);
+      bestQ = low;
+    }
+
+    for (let i = 0; i < 9; i++) {
+      const mid = (low + high) / 2;
+      const url = cnv.toDataURL(options.format, mid);
+      const sz = dataUrlByteSize(url);
+      if (sz <= maxBytes) {
+        bestUrl = url;
+        bestSize = sz;
+        bestQ = mid;
+        low = mid;
+      } else {
+        high = mid;
+      }
+    }
+
+    if (bestSize <= maxBytes || pass === 3) {
+      return {
+        dataUrl: bestUrl,
+        sizeBytes: bestSize,
+        quality: Math.round(bestQ * 100),
+        withinLimit: bestSize <= maxBytes,
+        outWidth: cnv.width,
+        outHeight: cnv.height,
+      };
+    }
+    scale *= 0.78;
+  }
+
+  // Fallback (unreachable)
+  const fallback = drawToCanvas(baseW, baseH);
+  const url = fallback.toDataURL(options.format, 0.7);
+  return {
+    dataUrl: url,
+    sizeBytes: dataUrlByteSize(url),
+    quality: 70,
+    withinLimit: dataUrlByteSize(url) <= maxBytes,
+    outWidth: fallback.width,
+    outHeight: fallback.height,
+  };
+}
+
+export type SignatureInkColor = 'black' | 'blue' | 'original';
+
+/**
+ * Extracts a clean signature from a phone photo on paper:
+ * - Removes uneven paper shadows using local-block adaptive background estimation
+ * - Thresholds ink vs paper cleanly with smooth anti-aliased alpha edge
+ * - Optionally recolors ink (pure black / blue pen / original)
+ * - Optionally auto-crops blank borders around the signature
+ */
+export async function extractSignatureDataUrl(
+  src: string,
+  options: {
+    threshold: number; // 0..100 sensitivity (default ~58)
+    inkDarkness: number; // 0..100 (default ~65)
+    inkColor: SignatureInkColor;
+    transparentBg: boolean;
+    autoCrop: boolean;
+    paddingPx?: number;
+    maxDimension?: number;
+  },
+): Promise<{ dataUrl: string; width: number; height: number; inkFound: boolean }> {
+  const img = await loadImage(src);
+  const maxDim = options.maxDimension ?? 1600;
+  const scale = Math.min(1, maxDim / Math.max(img.naturalWidth, img.naturalHeight));
+  const w = Math.max(1, Math.round(img.naturalWidth * scale));
+  const h = Math.max(1, Math.round(img.naturalHeight * scale));
+
+  const work = document.createElement('canvas');
+  work.width = w;
+  work.height = h;
+  const wctx = work.getContext('2d', { willReadFrequently: true });
+  if (!wctx) throw new Error('Canvas unavailable');
+
+  wctx.fillStyle = '#ffffff';
+  wctx.fillRect(0, 0, w, h);
+  wctx.drawImage(img, 0, 0, w, h);
+
+  const imgData = wctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+
+  // Step 1: Compute grayscale luminance
+  const gray = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const p = i * 4;
+    gray[i] = 0.299 * d[p] + 0.587 * d[p + 1] + 0.114 * d[p + 2];
+  }
+
+  // Step 2: Estimate uneven paper lighting via coarse grid max-ish percentile
+  const gridSize = 24;
+  const cols = Math.ceil(w / gridSize);
+  const rows = Math.ceil(h / gridSize);
+  const bgGrid = new Float32Array(cols * rows);
+
+  for (let gy = 0; gy < rows; gy++) {
+    for (let gx = 0; gx < cols; gx++) {
+      let sumBright = 0;
+      let countBright = 0;
+      let maxVal = 0;
+      const y0 = gy * gridSize;
+      const y1 = Math.min(h, y0 + gridSize);
+      const x0 = gx * gridSize;
+      const x1 = Math.min(w, x0 + gridSize);
+      for (let y = y0; y < y1; y += 2) {
+        for (let x = x0; x < x1; x += 2) {
+          const val = gray[y * w + x];
+          if (val > maxVal) maxVal = val;
+        }
+      }
+      const cutoff = maxVal * 0.85;
+      for (let y = y0; y < y1; y += 2) {
+        for (let x = x0; x < x1; x += 2) {
+          const val = gray[y * w + x];
+          if (val >= cutoff) {
+            sumBright += val;
+            countBright++;
+          }
+        }
+      }
+      bgGrid[gy * cols + gx] = countBright ? sumBright / countBright : 240;
+    }
+  }
+
+  // Step 3: Normalize against local background & compute clean alpha
+  // threshold slider (0..100) maps to drop required below background paper
+  const dropCutoff = 12 + (100 - options.threshold) * 0.7; // higher sensitivity => lower drop needed
+  const softBand = 16;
+  const darknessBoost = 0.6 + (options.inkDarkness / 100) * 1.4;
+
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+
+  for (let y = 0; y < h; y++) {
+    const gy = Math.min(rows - 1, Math.floor(y / gridSize));
+    for (let x = 0; x < w; x++) {
+      const gx = Math.min(cols - 1, Math.floor(x / gridSize));
+      const idx = y * w + x;
+      const p = idx * 4;
+      const localBg = bgGrid[gy * cols + gx];
+      const diff = localBg - gray[idx];
+
+      let alpha = 0;
+      if (diff > dropCutoff + softBand) {
+        alpha = 255;
+      } else if (diff > dropCutoff) {
+        alpha = ((diff - dropCutoff) / softBand) * 255;
+      }
+      alpha = Math.min(255, Math.max(0, Math.round(alpha * darknessBoost)));
+
+      if (alpha > 18) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
+      }
+
+      if (options.inkColor === 'black') {
+        d[p] = 15;
+        d[p + 1] = 20;
+        d[p + 2] = 30;
+      } else if (options.inkColor === 'blue') {
+        d[p] = 11;
+        d[p + 1] = 56;
+        d[p + 2] = 148;
+      }
+      // else keep original RGB boosted slightly darker
+      if (options.transparentBg) {
+        d[p + 3] = alpha;
+      } else {
+        const a = alpha / 255;
+        d[p] = Math.round(d[p] * a + 255 * (1 - a));
+        d[p + 1] = Math.round(d[p + 1] * a + 255 * (1 - a));
+        d[p + 2] = Math.round(d[p + 2] * a + 255 * (1 - a));
+        d[p + 3] = 255;
+      }
+    }
+  }
+
+  wctx.putImageData(imgData, 0, 0);
+
+  const inkFound = maxX >= minX && maxY >= minY;
+  if (!options.autoCrop || !inkFound) {
+    return { dataUrl: work.toDataURL('image/png'), width: w, height: h, inkFound };
+  }
+
+  const pad = options.paddingPx ?? 24;
+  const sx = Math.max(0, minX - pad);
+  const sy = Math.max(0, minY - pad);
+  const sw = Math.min(w - sx, maxX - minX + 1 + pad * 2);
+  const sh = Math.min(h - sy, maxY - minY + 1 + pad * 2);
+
+  const out = document.createElement('canvas');
+  out.width = Math.max(16, sw);
+  out.height = Math.max(16, sh);
+  const octx = out.getContext('2d');
+  if (!octx) throw new Error('Canvas unavailable');
+
+  if (!options.transparentBg) {
+    octx.fillStyle = '#ffffff';
+    octx.fillRect(0, 0, out.width, out.height);
+  }
+  octx.drawImage(work, sx, sy, sw, sh, 0, 0, sw, sh);
+
+  return {
+    dataUrl: out.toDataURL('image/png'),
+    width: out.width,
+    height: out.height,
+    inkFound: true,
+  };
+}

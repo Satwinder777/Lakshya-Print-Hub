@@ -23,7 +23,7 @@ test.describe('Lakshya Print Hub full feature audit & visual check', () => {
       { nav: /Photo Studio/i, expectText: /Indian Passport Niyam/i },
       { nav: /ID Copy/i, expectText: /Aage aur Peeche ki Photo Dalein/i },
       { nav: /PDF Tools/i, expectText: /Photos se PDF Banayein/i },
-      { nav: /Form Resize/i, expectText: /Form Photo \/ Signature Resize/i },
+      { nav: /Image \/ Sign Tool/i, expectText: /Image Converter & KB Resize/i },
       { nav: /Letters/i, expectText: /Template Chunein/i },
       { nav: /Resume & Cover/i, expectText: /Details Bharein/i },
       { nav: /Business & Bill/i, expectText: /Save & Print Bill/i },

@@ -45,7 +45,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'photo-studio', label: 'Photo Studio', sub: 'Passport & 4×6', icon: <Camera className="w-5 h-5" />, group: 'studio' },
   { id: 'id-copy', label: 'ID Copy', sub: 'Aage-peeche A4', icon: <CreditCard className="w-5 h-5" />, group: 'studio' },
   { id: 'pdf-tools', label: 'PDF Tools', sub: 'Jodein/Chhota', icon: <FileText className="w-5 h-5" />, group: 'studio' },
-  { id: 'form-tools', label: 'Form Resize', sub: 'Pixel & KB', icon: <Maximize2 className="w-5 h-5" />, group: 'studio' },
+  { id: 'form-tools', label: 'Image / Sign Tool', sub: 'KB, JPG & Sign', icon: <Maximize2 className="w-5 h-5" />, group: 'studio' },
 
   { id: 'letters', label: 'Letters', sub: 'Hindi/English', icon: <Mail className="w-5 h-5" />, group: 'office' },
   { id: 'resume', label: 'Resume & Cover', sub: 'Job aur padhai', icon: <Briefcase className="w-5 h-5" />, group: 'office' },
