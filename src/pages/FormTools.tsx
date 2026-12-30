@@ -128,6 +128,7 @@ export function FormTools() {
           bgColor: '#ffffff',
           brightness,
           contrast,
+          lockExactDimensions: sizeMode !== 'original',
         });
         if (!cancelled) setOutput(res);
       } catch {
@@ -462,6 +463,32 @@ export function FormTools() {
 
               {sizeMode !== 'original' && (
                 <>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { label: '150×200', w: 150, h: 200 },
+                      { label: '200×230', w: 200, h: 230 },
+                      { label: '350×350', w: 350, h: 350 },
+                      { label: '630×810', w: 630, h: 810 },
+                      { label: '140×60 (Sign)', w: 140, h: 60 },
+                    ].map((q) => (
+                      <button
+                        key={q.label}
+                        type="button"
+                        onClick={() => {
+                          setSizeMode('custom');
+                          setWidth(q.w);
+                          setHeight(q.h);
+                        }}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-semibold border cursor-pointer ${
+                          width === q.w && height === q.h
+                            ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                            : 'bg-slate-900 border-slate-700 text-slate-300'
+                        }`}
+                      >
+                        {q.label}
+                      </button>
+                    ))}
+                  </div>
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className="text-xs text-slate-400 block mb-1">Width (px)</label>

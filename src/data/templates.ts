@@ -262,13 +262,15 @@ Mobile: ${v.phone || '________________'}`,
 ];
 
 export const FORM_PRESETS = [
+  { name: 'Govt Portal Photo (150×200 px)', width: 150, height: 200, maxKb: 50, minKb: 10, kind: 'photo' },
+  { name: 'Govt Portal Signature (140×60 px)', width: 140, height: 60, maxKb: 20, minKb: 5, kind: 'signature' },
   { name: 'Indian Passport Upload (630×810 px)', width: 630, height: 810, maxKb: 250, minKb: 20, kind: 'photo' },
   { name: 'SSC / Railway Photo (3.5×4.5 cm)', width: 413, height: 531, maxKb: 50, minKb: 20, kind: 'photo' },
   { name: 'SSC / Railway Signature', width: 280, height: 120, maxKb: 20, minKb: 10, kind: 'signature' },
   { name: 'PAN Card Photo (NSDL/UTIITSL)', width: 213, height: 213, maxKb: 30, minKb: 10, kind: 'photo' },
   { name: 'PAN Card Signature', width: 400, height: 200, maxKb: 30, minKb: 10, kind: 'signature' },
   { name: 'UPSC Photo (350×350 px)', width: 350, height: 350, maxKb: 300, minKb: 20, kind: 'photo' },
-  { name: 'UPSC Signature (350×350 px)', width: 350, height: 150, maxKb: 300, minKb: 20, kind: 'signature' },
+  { name: 'UPSC Signature (350×150 px)', width: 350, height: 150, maxKb: 300, minKb: 20, kind: 'signature' },
 ];
 
 export const PHOTO_PRESETS = [

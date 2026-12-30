@@ -267,6 +267,8 @@ export async function convertAndCompressImage(
     bgColor?: string;
     brightness?: number;
     contrast?: number;
+    /** When true, NEVER shrink width/height below requested exact dimensions (crucial for govt portals like 150x200). */
+    lockExactDimensions?: boolean;
   },
 ): Promise<{
   dataUrl: string;
@@ -342,9 +344,10 @@ export async function convertAndCompressImage(
     };
   }
 
-  // Lossy JPG / WebP: binary search quality first, then gently scale down if needed
+  // Lossy JPG / WebP: binary search quality first, then gently scale down ONLY if dimensions aren't locked
+  const maxPasses = options.lockExactDimensions ? 1 : 4;
   let scale = 1;
-  for (let pass = 0; pass < 4; pass++) {
+  for (let pass = 0; pass < maxPasses; pass++) {
     const cnv = drawToCanvas(baseW * scale, baseH * scale);
     let low = 0.08;
     let high = 0.96;
@@ -375,7 +378,7 @@ export async function convertAndCompressImage(
       }
     }
 
-    if (bestSize <= maxBytes || pass === 3) {
+    if (bestSize <= maxBytes || pass === maxPasses - 1) {
       return {
         dataUrl: bestUrl,
         sizeBytes: bestSize,
