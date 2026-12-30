@@ -883,6 +883,29 @@ export function FormTools() {
                 </div>
               </div>
 
+              {sigOutput && sigOutput.inkFound && (
+                <div
+                  className={`flex items-center gap-2 px-4 py-2.5 rounded-xl border text-xs ${
+                    sigOutput.withinLimit
+                      ? 'bg-emerald-500/12 border-emerald-500/35 text-emerald-100'
+                      : 'bg-amber-500/12 border-amber-500/35 text-amber-100'
+                  }`}
+                >
+                  {sigOutput.withinLimit ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                  )}
+                  <span>
+                    Exact <strong>{sigOutput.width}×{sigOutput.height} px</strong> ·{' '}
+                    <strong>{formatBytes(sigOutput.sizeBytes)}</strong> ({sigOutput.sizeBytes.toLocaleString('en-IN')} bytes) ·{' '}
+                    {sigOutput.withinLimit
+                      ? `Strictly < ${sigMaxKb} KB — Govt portal ready!`
+                      : `${sigMaxKb} KB se zyada hai — JPG format chunein ya max KB badhayein.`}
+                  </span>
+                </div>
+              )}
+
               {sigOutput && !sigOutput.inkFound && (
                 <div className="p-3 rounded-xl bg-amber-500/12 border border-amber-500/35 text-xs text-amber-100">
                   Signature halka lag raha hai — <strong>Paper Shadow Hatana (Sensitivity)</strong> slider thoda badhayein.

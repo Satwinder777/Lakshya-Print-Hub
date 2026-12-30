@@ -281,7 +281,9 @@ export async function convertAndCompressImage(
   const img = await loadImage(src);
   const baseW = options.width && options.width >= 20 ? Math.round(options.width) : img.naturalWidth;
   const baseH = options.height && options.height >= 20 ? Math.round(options.height) : img.naturalHeight;
-  const maxBytes = Math.max(2, options.maxKb) * 1024;
+  // Use 960 bytes/KB safety margin so outputs pass strictly "< N KB" checks
+  // under both decimal (1000 B) and binary (1024 B) government portal validators.
+  const maxBytes = Math.max(2, options.maxKb) * 960;
   const b = options.brightness ?? 100;
   const c = options.contrast ?? 100;
   const mode = options.fitMode ?? 'contain';
