@@ -267,6 +267,10 @@ export async function convertAndCompressImage(
     bgColor?: string;
     brightness?: number;
     contrast?: number;
+    /** 0..100 unsharp-mask sharpness applied AFTER resizing (fixes soft/blurred 150x200 faces). */
+    sharpness?: number;
+    /** When true, gently stretches washed-out hazy contrast (removes milky haze). */
+    dehaze?: boolean;
     /** When true, NEVER shrink width/height below requested exact dimensions (crucial for govt portals like 150x200). */
     lockExactDimensions?: boolean;
   },
@@ -316,6 +320,89 @@ export async function convertAndCompressImage(
       ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     }
     ctx.filter = 'none';
+
+    // Optional De-Haze (gentle auto-levels stretch to remove milky camera haze)
+    if (options.dehaze) {
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const data = imgData.data;
+      const hist = new Uint32Array(256);
+      for (let i = 0; i < data.length; i += 4) {
+        const lum = Math.min(255, Math.max(0, Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2])));
+        hist[lum]++;
+      }
+      const total = canvas.width * canvas.height;
+      const lowClip = total * 0.015;
+      const highClip = total * 0.985;
+      let acc = 0;
+      let minL = 0;
+      let maxL = 255;
+      for (let l = 0; l < 256; l++) {
+        acc += hist[l];
+        if (acc >= lowClip) {
+          minL = l;
+          break;
+        }
+      }
+      acc = 0;
+      for (let l = 0; l < 256; l++) {
+        acc += hist[l];
+        if (acc >= highClip) {
+          maxL = l;
+          break;
+        }
+      }
+      // Cap stretch gently so skin tones remain natural
+      const lo = Math.min(minL, 48);
+      const hi = Math.max(maxL, 208);
+      const range = Math.max(64, hi - lo);
+      const gain = Math.min(1.45, 255 / range);
+      for (let i = 0; i < data.length; i += 4) {
+        data[i] = Math.min(255, Math.max(0, Math.round((data[i] - lo) * gain)));
+        data[i + 1] = Math.min(255, Math.max(0, Math.round((data[i + 1] - lo) * gain)));
+        data[i + 2] = Math.min(255, Math.max(0, Math.round((data[i + 2] - lo) * gain)));
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+
+    // Optional 3x3 Unsharp Mask sharpening (crisp eyes/edges AFTER downscaling)
+    const sharp = Math.max(0, Math.min(100, options.sharpness ?? 0));
+    if (sharp > 0) {
+      const amount = (sharp / 100) * 1.15; // gentle-to-strong crispness
+      const srcData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const dstData = ctx.createImageData(canvas.width, canvas.height);
+      const s = srcData.data;
+      const d = dstData.data;
+      const cw = canvas.width;
+      const ch = canvas.height;
+      const center = 1 + 4 * amount;
+      const edge = -amount;
+
+      for (let y = 0; y < ch; y++) {
+        for (let x = 0; x < cw; x++) {
+          const idx = (y * cw + x) * 4;
+          if (y === 0 || x === 0 || y === ch - 1 || x === cw - 1) {
+            d[idx] = s[idx];
+            d[idx + 1] = s[idx + 1];
+            d[idx + 2] = s[idx + 2];
+            d[idx + 3] = s[idx + 3];
+            continue;
+          }
+          const up = idx - cw * 4;
+          const dn = idx + cw * 4;
+          const lt = idx - 4;
+          const rt = idx + 4;
+          for (let chn = 0; chn < 3; chn++) {
+            const v =
+              s[idx + chn] * center +
+              (s[up + chn] + s[dn + chn] + s[lt + chn] + s[rt + chn]) * edge;
+            d[idx + chn] = v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
+          }
+          d[idx + 3] = s[idx + 3];
+        }
+      }
+      ctx.putImageData(dstData, 0, 0);
+    }
+
     return canvas;
   };
 

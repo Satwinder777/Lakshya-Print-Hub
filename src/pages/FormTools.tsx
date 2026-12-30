@@ -56,6 +56,8 @@ export function FormTools() {
   const [fitMode, setFitMode] = useState<'cover' | 'contain'>('cover');
   const [brightness, setBrightness] = useState(100);
   const [contrast, setContrast] = useState(100);
+  const [sharpness, setSharpness] = useState(0);
+  const [dehaze, setDehaze] = useState(false);
   const [customerName, setCustomerName] = useState('');
   const [dragActive, setDragActive] = useState(false);
 
@@ -131,6 +133,8 @@ export function FormTools() {
           bgColor: '#ffffff',
           brightness,
           contrast,
+          sharpness,
+          dehaze,
           lockExactDimensions: sizeMode !== 'original',
         });
         if (!cancelled) setOutput(res);
@@ -141,7 +145,7 @@ export function FormTools() {
     return () => {
       cancelled = true;
     };
-  }, [sourceUrl, sizeMode, width, height, maxKb, format, fitMode, brightness, contrast]);
+  }, [sourceUrl, sizeMode, width, height, maxKb, format, fitMode, brightness, contrast, sharpness, dehaze]);
 
   // Run signature extractor reactively
   useEffect(() => {
@@ -541,6 +545,47 @@ export function FormTools() {
                   </div>
                   <input type="range" min={70} max={180} value={contrast} onChange={(e) => setContrast(Number(e.target.value))} className="w-full accent-cyan-400" />
                 </label>
+
+                <div className="pt-2 border-t border-slate-800/70 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="flex items-center gap-2 text-slate-200 cursor-pointer font-medium">
+                      <input
+                        type="checkbox"
+                        checked={dehaze}
+                        onChange={(e) => setDehaze(e.target.checked)}
+                        className="accent-cyan-400 w-4 h-4"
+                      />
+                      De-Haze (Dhundhlapan Hatayein)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDehaze(true);
+                        setSharpness(45);
+                        setContrast(112);
+                        setBrightness(103);
+                        showToast('Anti-Blur & De-Haze preset apply ho gaya!');
+                      }}
+                      className="text-[11px] font-semibold text-cyan-300 hover:underline cursor-pointer"
+                    >
+                      Auto Face Crisp
+                    </button>
+                  </div>
+                  <label className="block">
+                    <div className="flex justify-between text-slate-400 mb-0.5">
+                      <span>Anti-Blur / Sharpness</span>
+                      <span className="text-cyan-300">{sharpness}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={sharpness}
+                      onChange={(e) => setSharpness(Number(e.target.value))}
+                      className="w-full accent-cyan-400"
+                    />
+                  </label>
+                </div>
               </div>
             </div>
           </div>
