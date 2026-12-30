@@ -26,8 +26,6 @@ import {
 import { downloadDataUrl, formatBytes, readFileAsDataUrl, uid } from '../utils/format';
 import { useToast } from '../components/Toast';
 
-const QUICK_KB_TARGETS = [20, 50, 100, 200, 500];
-
 const FORMAT_OPTIONS: Array<{ value: OutputImageFormat; label: string; ext: string }> = [
   { value: 'image/jpeg', label: 'JPG', ext: 'jpg' },
   { value: 'image/png', label: 'PNG', ext: 'png' },
@@ -126,6 +124,7 @@ export function FormTools() {
       try {
         const res = await convertAndCompressImage(sourceUrl, {
           format,
+          minKb: minKb > 0 ? minKb : undefined,
           maxKb,
           width: sizeMode === 'original' ? undefined : Math.max(20, width),
           height: sizeMode === 'original' ? undefined : Math.max(20, height),
@@ -145,7 +144,7 @@ export function FormTools() {
     return () => {
       cancelled = true;
     };
-  }, [sourceUrl, sizeMode, width, height, maxKb, format, fitMode, brightness, contrast, sharpness, dehaze]);
+  }, [sourceUrl, sizeMode, width, height, minKb, maxKb, format, fitMode, brightness, contrast, sharpness, dehaze]);
 
   // Run signature extractor reactively
   useEffect(() => {
@@ -403,35 +402,55 @@ export function FormTools() {
                 </div>
               </div>
 
-              {/* Target KB */}
+              {/* Target KB Range (Min – Max) */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs text-slate-400">Max File Size (KB)</label>
-                  <input
-                    type="number"
-                    min={5}
-                    max={5000}
-                    className="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs text-right text-white font-semibold"
-                    value={maxKb}
-                    onChange={(e) => setMaxKb(Math.max(5, Number(e.target.value)))}
-                  />
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] text-slate-400 block mb-1">Min Size (KB, optional)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={Math.max(0, maxKb - 1)}
+                      className="input-field !min-h-[38px] text-xs font-semibold"
+                      value={minKb}
+                      onChange={(e) => setMinKb(Math.max(0, Number(e.target.value)))}
+                      placeholder="0"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] text-slate-400 block mb-1">Max Size (KB)</label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={5000}
+                      className="input-field !min-h-[38px] text-xs font-semibold"
+                      value={maxKb}
+                      onChange={(e) => setMaxKb(Math.max(5, Number(e.target.value)))}
+                    />
+                  </div>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
-                  {QUICK_KB_TARGETS.map((kb) => (
+                  {[
+                    { label: '≤ 20 KB', min: 0, max: 20 },
+                    { label: '20–50 KB', min: 20, max: 50 },
+                    { label: '50–100 KB', min: 50, max: 100 },
+                    { label: '80–200 KB', min: 80, max: 200 },
+                    { label: '≤ 500 KB', min: 0, max: 500 },
+                  ].map((r) => (
                     <button
-                      key={kb}
+                      key={r.label}
                       type="button"
                       onClick={() => {
-                        setMaxKb(kb);
-                        setMinKb(0);
+                        setMinKb(r.min);
+                        setMaxKb(r.max);
                       }}
                       className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer transition ${
-                        maxKb === kb
+                        minKb === r.min && maxKb === r.max
                           ? 'bg-amber-500/20 border-amber-400 text-amber-200'
                           : 'bg-slate-900 border-slate-700 text-slate-300 hover:border-slate-500'
                       }`}
                     >
-                      ≤ {kb} KB
+                      {r.label}
                     </button>
                   ))}
                 </div>

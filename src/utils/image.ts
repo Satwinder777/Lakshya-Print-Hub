@@ -252,14 +252,70 @@ export function extensionForFormat(format: OutputImageFormat): string {
 }
 
 /**
- * Converts any image to JPG, PNG, or WebP and compresses it to fit within maxKb.
- * - For JPG/WebP: binary searches encoder quality (and scales down if still over limit).
+ * Pads a JPEG data URL using valid JPEG COM (comment, 0xFF 0xFE) metadata segments
+ * so tiny dimensions (e.g. 150x200) still satisfy strict portal minimum KB rules
+ * (like "80KB to 200KB") without altering a single image pixel.
+ */
+function padJpegToMinBytes(dataUrl: string, targetBytes: number): string {
+  if (!dataUrl.startsWith('data:image/jpeg;base64,')) return dataUrl;
+  const b64 = dataUrl.slice('data:image/jpeg;base64,'.length);
+  const bin = atob(b64);
+  const src = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) src[i] = bin.charCodeAt(i);
+
+  // Must start with JPEG SOI (0xFF 0xD8)
+  if (src.length < 4 || src[0] !== 0xff || src[1] !== 0xd8) return dataUrl;
+  const needed = targetBytes - src.length;
+  if (needed <= 0) return dataUrl;
+
+  // Build one or more COM segments (max segment payload 65533 bytes + 4-byte header)
+  const segments: Uint8Array[] = [];
+  let remaining = needed;
+  while (remaining > 0) {
+    // Each COM segment adds 4 + payloadLen bytes
+    if (remaining < 4) break;
+    const payloadLen = Math.min(60000, remaining - 4);
+    const seg = new Uint8Array(4 + payloadLen);
+    seg[0] = 0xff;
+    seg[1] = 0xfe; // COM marker
+    const fieldLen = payloadLen + 2; // length includes the 2 length bytes
+    seg[2] = (fieldLen >> 8) & 0xff;
+    seg[3] = fieldLen & 0xff;
+    seg.fill(0x20, 4); // ASCII spaces
+    segments.push(seg);
+    remaining -= seg.length;
+  }
+
+  const totalExtra = segments.reduce((s, a) => s + a.length, 0);
+  const out = new Uint8Array(src.length + totalExtra);
+  out[0] = src[0];
+  out[1] = src[1];
+  let offset = 2;
+  for (const seg of segments) {
+    out.set(seg, offset);
+    offset += seg.length;
+  }
+  out.set(src.subarray(2), offset);
+
+  let outBin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < out.length; i += chunk) {
+    outBin += String.fromCharCode(...out.subarray(i, i + chunk));
+  }
+  return `data:image/jpeg;base64,${btoa(outBin)}`;
+}
+
+/**
+ * Converts any image to JPG, PNG, or WebP and compresses it to fit within [minKb, maxKb].
+ * - For JPG/WebP: binary searches encoder quality (and scales down only if dimensions aren't locked).
+ * - For JPG with minKb > 0: boosts quality first, then pads via valid JPEG COM metadata if still below minKb.
  * - For PNG (lossless): iteratively scales down dimensions until it fits maxKb.
  */
 export async function convertAndCompressImage(
   src: string,
   options: {
     format: OutputImageFormat;
+    minKb?: number;
     maxKb: number;
     width?: number; // omit when keepOriginalRatio=true
     height?: number;
@@ -288,6 +344,8 @@ export async function convertAndCompressImage(
   // Use 960 bytes/KB safety margin so outputs pass strictly "< N KB" checks
   // under both decimal (1000 B) and binary (1024 B) government portal validators.
   const maxBytes = Math.max(2, options.maxKb) * 960;
+  // Use 1050 bytes/KB safety margin for minimum KB so it strictly passes "> minKb KB" checks too.
+  const minBytes = options.minKb && options.minKb > 0 ? Math.min(maxBytes - 512, Math.ceil(options.minKb * 1050)) : 0;
   const b = options.brightness ?? 100;
   const c = options.contrast ?? 100;
   const mode = options.fitMode ?? 'contain';
@@ -468,11 +526,39 @@ export async function convertAndCompressImage(
     }
 
     if (bestSize <= maxBytes || pass === maxPasses - 1) {
+      // If user specified a minKb range (e.g. "80KB to 200KB") and even high-quality JPG
+      // is smaller, boost to max quality and apply valid JPEG COM padding up to minBytes.
+      if (minBytes > 0 && bestSize < minBytes && options.format === 'image/jpeg') {
+        const hiUrl = cnv.toDataURL('image/jpeg', 0.99);
+        const hiSize = dataUrlByteSize(hiUrl);
+        if (hiSize >= minBytes && hiSize <= maxBytes) {
+          return {
+            dataUrl: hiUrl,
+            sizeBytes: hiSize,
+            quality: 99,
+            withinLimit: true,
+            outWidth: cnv.width,
+            outHeight: cnv.height,
+          };
+        }
+        const targetPad = Math.min(maxBytes, Math.max(minBytes, Math.round((minBytes + maxBytes) * 0.25)));
+        const baseForPad = hiSize <= maxBytes ? hiUrl : bestUrl;
+        const paddedUrl = padJpegToMinBytes(baseForPad, targetPad);
+        const paddedSize = dataUrlByteSize(paddedUrl);
+        return {
+          dataUrl: paddedUrl,
+          sizeBytes: paddedSize,
+          quality: hiSize <= maxBytes ? 99 : Math.round(bestQ * 100),
+          withinLimit: paddedSize <= maxBytes && paddedSize >= (options.minKb ?? 0) * 1024,
+          outWidth: cnv.width,
+          outHeight: cnv.height,
+        };
+      }
       return {
         dataUrl: bestUrl,
         sizeBytes: bestSize,
         quality: Math.round(bestQ * 100),
-        withinLimit: bestSize <= maxBytes,
+        withinLimit: bestSize <= maxBytes && (minBytes === 0 || bestSize >= (options.minKb ?? 0) * 1024),
         outWidth: cnv.width,
         outHeight: cnv.height,
       };
