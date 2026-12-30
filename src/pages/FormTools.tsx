@@ -77,8 +77,11 @@ export function FormTools() {
   const [sigInkColor, setSigInkColor] = useState<SignatureInkColor>('black');
   const [sigTransparent, setSigTransparent] = useState(true);
   const [sigAutoCrop, setSigAutoCrop] = useState(true);
-  const [sigOutFormat, setSigOutFormat] = useState<OutputImageFormat>('image/png');
-  const [sigMaxKb, setSigMaxKb] = useState(50);
+  const [sigOutFormat, setSigOutFormat] = useState<OutputImageFormat>('image/jpeg');
+  const [sigMaxKb, setSigMaxKb] = useState(20);
+  const [sigSizeMode, setSigSizeMode] = useState<'auto' | 'exact'>('exact');
+  const [sigWidth, setSigWidth] = useState(140);
+  const [sigHeight, setSigHeight] = useState(60);
   const [sigDragActive, setSigDragActive] = useState(false);
   const [sigBusy, setSigBusy] = useState(false);
 
@@ -164,7 +167,11 @@ export function FormTools() {
         const compressed = await convertAndCompressImage(extracted.dataUrl, {
           format: sigOutFormat,
           maxKb: Math.max(5, sigMaxKb),
+          width: sigSizeMode === 'exact' ? Math.max(20, sigWidth) : undefined,
+          height: sigSizeMode === 'exact' ? Math.max(20, sigHeight) : undefined,
+          fitMode: 'contain',
           bgColor: useTransparent ? 'transparent' : '#ffffff',
+          lockExactDimensions: sigSizeMode === 'exact',
         });
 
         if (!cancelled) {
@@ -186,7 +193,7 @@ export function FormTools() {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [sigSourceUrl, sigThreshold, sigDarkness, sigInkColor, sigTransparent, sigAutoCrop, sigOutFormat, sigMaxKb]);
+  }, [sigSourceUrl, sigThreshold, sigDarkness, sigInkColor, sigTransparent, sigAutoCrop, sigOutFormat, sigMaxKb, sigSizeMode, sigWidth, sigHeight]);
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
@@ -739,8 +746,8 @@ export function FormTools() {
                       if (next === 'image/jpeg') setSigTransparent(false);
                     }}
                   >
-                    <option value="image/png">PNG (Transparent/Crisp)</option>
                     <option value="image/jpeg">JPG (White Bg / Forms)</option>
+                    <option value="image/png">PNG (Transparent/Crisp)</option>
                     <option value="image/webp">WEBP</option>
                   </select>
                 </div>
@@ -755,6 +762,80 @@ export function FormTools() {
                     onChange={(e) => setSigMaxKb(Math.max(5, Number(e.target.value)))}
                   />
                 </div>
+              </div>
+
+              {/* Exact Signature Dimensions (for govt portals like 140×60) */}
+              <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs text-slate-400">Output Dimensions</label>
+                  <div className="flex gap-1 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setSigSizeMode('auto')}
+                      className={`px-2 py-0.5 rounded border cursor-pointer ${sigSizeMode === 'auto' ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200' : 'bg-slate-900 border-slate-700 text-slate-400'}`}
+                    >
+                      Auto
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSigSizeMode('exact')}
+                      className={`px-2 py-0.5 rounded border cursor-pointer ${sigSizeMode === 'exact' ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200' : 'bg-slate-900 border-slate-700 text-slate-400'}`}
+                    >
+                      Exact px
+                    </button>
+                  </div>
+                </div>
+
+                {sigSizeMode === 'exact' && (
+                  <>
+                    <div className="flex flex-wrap gap-1.5">
+                      {[
+                        { label: '140×60 (Govt)', w: 140, h: 60 },
+                        { label: '280×120 (SSC)', w: 280, h: 120 },
+                        { label: '350×150 (UPSC)', w: 350, h: 150 },
+                        { label: '400×200 (PAN)', w: 400, h: 200 },
+                      ].map((p) => (
+                        <button
+                          key={p.label}
+                          type="button"
+                          onClick={() => {
+                            setSigWidth(p.w);
+                            setSigHeight(p.h);
+                          }}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-semibold border cursor-pointer ${
+                            sigWidth === p.w && sigHeight === p.h
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                              : 'bg-slate-900 border-slate-700 text-slate-300'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] text-slate-400 block mb-0.5">Width (px)</label>
+                        <input
+                          type="number"
+                          min={20}
+                          className="input-field !min-h-[36px] text-xs"
+                          value={sigWidth}
+                          onChange={(e) => setSigWidth(Math.max(20, Number(e.target.value)))}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] text-slate-400 block mb-0.5">Height (px)</label>
+                        <input
+                          type="number"
+                          min={20}
+                          className="input-field !min-h-[36px] text-xs"
+                          value={sigHeight}
+                          onChange={(e) => setSigHeight(Math.max(20, Number(e.target.value)))}
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           </div>
