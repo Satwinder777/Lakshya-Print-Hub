@@ -184,3 +184,100 @@ export async function compressPdfAsImages(
 
   return outDoc.save();
 }
+
+/**
+ * Smart PDF Compressor that targets an exact [minKb, maxKb] range (e.g. 100–300 KB
+ * for 10th certificate uploads on Indian govt portals) while keeping the highest
+ * possible readable sharpness.
+ */
+export async function compressPdfToTargetKbRange(
+  fileBytes: Uint8Array,
+  options: { minKb?: number; maxKb: number },
+): Promise<{ bytes: Uint8Array; withinLimit: boolean; scaleUsed: number; qualityUsed: number }> {
+  const maxBytes = Math.max(15, options.maxKb) * 960; // strict safety margin for both 1000 & 1024 B/KB
+  const minBytes = options.minKb && options.minKb > 0 ? options.minKb * 1024 : 0;
+
+  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(fileBytes) });
+  const pdf = await loadingTask.promise;
+
+  // Ordered from sharpest to smallest
+  const attempts: Array<{ scale: number; q: number }> = [
+    { scale: 2.0, q: 0.88 },
+    { scale: 1.75, q: 0.78 },
+    { scale: 1.5, q: 0.7 },
+    { scale: 1.35, q: 0.6 },
+    { scale: 1.2, q: 0.5 },
+    { scale: 1.0, q: 0.45 },
+    { scale: 0.9, q: 0.38 },
+    { scale: 0.8, q: 0.32 },
+  ];
+
+  // Cache rendered canvases per scale so we don't re-render PDF.js unnecessarily
+  const origSizes: Array<{ w: number; h: number }> = [];
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const p = await pdf.getPage(i);
+    const vp = p.getViewport({ scale: 1 });
+    origSizes.push({ w: vp.width, h: vp.height });
+  }
+
+  let bestBytes: Uint8Array | null = null;
+  let bestScale = 1;
+  let bestQ = 0.5;
+  const renderedByScale = new Map<number, HTMLCanvasElement[]>();
+
+  for (const att of attempts) {
+    let canvases = renderedByScale.get(att.scale);
+    if (!canvases) {
+      canvases = [];
+      for (let i = 1; i <= pdf.numPages; i++) {
+        const page = await pdf.getPage(i);
+        const vp = page.getViewport({ scale: att.scale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.floor(vp.width));
+        canvas.height = Math.max(1, Math.floor(vp.height));
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          await page.render({ canvasContext: ctx, viewport: vp }).promise;
+        }
+        canvases.push(canvas);
+      }
+      renderedByScale.set(att.scale, canvases);
+    }
+
+    const outDoc = await PDFDocument.create();
+    for (let i = 0; i < canvases.length; i++) {
+      const jpgDataUrl = canvases[i].toDataURL('image/jpeg', att.q);
+      const jpgBytes = dataUrlToUint8Array(jpgDataUrl);
+      const embedded = await outDoc.embedJpg(jpgBytes);
+      const outPage = outDoc.addPage([origSizes[i].w, origSizes[i].h]);
+      outPage.drawImage(embedded, {
+        x: 0,
+        y: 0,
+        width: origSizes[i].w,
+        height: origSizes[i].h,
+      });
+    }
+    const saved = await outDoc.save();
+    bestBytes = saved;
+    bestScale = att.scale;
+    bestQ = Math.round(att.q * 100);
+
+    if (saved.byteLength <= maxBytes) {
+      return {
+        bytes: saved,
+        withinLimit: saved.byteLength >= minBytes,
+        scaleUsed: bestScale,
+        qualityUsed: bestQ,
+      };
+    }
+  }
+
+  return {
+    bytes: bestBytes!,
+    withinLimit: bestBytes!.byteLength <= maxBytes && bestBytes!.byteLength >= minBytes,
+    scaleUsed: bestScale,
+    qualityUsed: bestQ,
+  };
+}

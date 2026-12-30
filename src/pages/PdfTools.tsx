@@ -16,6 +16,7 @@ import { createRecord, db, logActivity } from '../db/database';
 import {
   buildMergedPdf,
   compressPdfAsImages,
+  compressPdfToTargetKbRange,
   imagesToPdf,
   renderPdfThumbnails,
   uint8ArrayToDataUrl,
@@ -51,8 +52,11 @@ export function PdfTools() {
   // Compress PDF state
   const compInputRef = useRef<HTMLInputElement>(null);
   const [compFile, setCompFile] = useState<{ name: string; bytes: Uint8Array } | null>(null);
+  const [compMode, setCompMode] = useState<'preset' | 'range'>('range');
   const [compQuality, setCompQuality] = useState<'low' | 'medium' | 'high'>('medium');
-  const [compResult, setCompResult] = useState<{ size: number; orig: number } | null>(null);
+  const [compMinKb, setCompMinKb] = useState(100);
+  const [compMaxKb, setCompMaxKb] = useState(300);
+  const [compResult, setCompResult] = useState<{ size: number; orig: number; withinLimit?: boolean; qualityUsed?: number } | null>(null);
 
   const handleAddImages = async (files: FileList | null) => {
     if (!files) return;
@@ -224,15 +228,32 @@ export function PdfTools() {
     if (!compFile) return;
     setBusy(true);
     try {
-      const out = await compressPdfAsImages(compFile.bytes, compQuality);
-      setCompResult({ orig: compFile.bytes.byteLength, size: out.byteLength });
+      let out: Uint8Array;
+      let withinLimit = true;
+      let qualityUsed: number | undefined;
+      if (compMode === 'range') {
+        const res = await compressPdfToTargetKbRange(compFile.bytes, {
+          minKb: compMinKb > 0 ? compMinKb : undefined,
+          maxKb: Math.max(15, compMaxKb),
+        });
+        out = res.bytes;
+        withinLimit = res.withinLimit;
+        qualityUsed = res.qualityUsed;
+      } else {
+        out = await compressPdfAsImages(compFile.bytes, compQuality);
+      }
+
+      setCompResult({ orig: compFile.bytes.byteLength, size: out.byteLength, withinLimit, qualityUsed });
       downloadBlob(
         new Blob([out as BlobPart], { type: 'application/pdf' }),
         `compressed-${compFile.name}`,
       );
       await createRecord({
         name: 'PDF Tool',
-        task: `PDF Compress (${compQuality})`,
+        task:
+          compMode === 'range'
+            ? `PDF Target KB (${compMinKb}–${compMaxKb} KB)`
+            : `PDF Compress (${compQuality})`,
         copies: 1,
         source: 'Panel',
         status: 'Taiyaar',
@@ -241,7 +262,12 @@ export function PdfTools() {
         activityPage: 'pdf-tools',
       });
       await saveBytesToVault(out, `Compressed-${compFile.name.replace(/\.pdf$/i, '')}`);
-      showToast('Compressed PDF download aur Vault mein save ho gayi!');
+      showToast(
+        withinLimit
+          ? `PDF resize ho gayi (${formatBytes(out.byteLength)}) & download ho gayi!`
+          : `Download hui (${formatBytes(out.byteLength)}) — max KB thoda badha kar try karein.`,
+        withinLimit ? 'success' : 'info',
+      );
     } catch {
       showToast('Compress karne mein error aaya', 'error');
     } finally {
@@ -413,38 +439,112 @@ export function PdfTools() {
             )}
           </div>
 
-          <div>
-            <label className="text-xs text-slate-400 block mb-2">Quality chunein</label>
-            <div className="grid grid-cols-3 gap-2">
-              {([
-                { id: 'low', label: 'Chhota Size', desc: 'Max compress' },
-                { id: 'medium', label: 'Balanced', desc: 'Recommended' },
-                { id: 'high', label: 'Saaf Quality', desc: 'Light compress' },
-              ] as const).map((q) => (
-                <button
-                  key={q.id}
-                  onClick={() => setCompQuality(q.id)}
-                  className={`p-3 rounded-xl border text-left cursor-pointer transition ${
-                    compQuality === q.id
-                      ? 'bg-cyan-500/20 border-cyan-400 text-white'
-                      : 'bg-slate-900 border-slate-700 text-slate-300'
-                  }`}
-                >
-                  <div className="text-sm font-semibold">{q.label}</div>
-                  <div className="text-[11px] text-slate-400">{q.desc}</div>
-                </button>
-              ))}
-            </div>
+          <div className="flex gap-2">
+            <button
+              onClick={() => setCompMode('range')}
+              className={compMode === 'range' ? 'btn-primary !min-h-[36px] text-xs' : 'btn-secondary !min-h-[36px] text-xs'}
+            >
+              Exact KB Range (100–300 KB)
+            </button>
+            <button
+              onClick={() => setCompMode('preset')}
+              className={compMode === 'preset' ? 'btn-primary !min-h-[36px] text-xs' : 'btn-secondary !min-h-[36px] text-xs'}
+            >
+              Quick Quality
+            </button>
           </div>
 
+          {compMode === 'range' ? (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs text-slate-400 block mb-1">Min Size (KB)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    className="input-field text-sm font-semibold"
+                    value={compMinKb}
+                    onChange={(e) => setCompMinKb(Math.max(0, Number(e.target.value)))}
+                  />
+                </div>
+                <div>
+                  <label className="text-xs text-slate-400 block mb-1">Max Size (KB)</label>
+                  <input
+                    type="number"
+                    min={15}
+                    className="input-field text-sm font-semibold"
+                    value={compMaxKb}
+                    onChange={(e) => setCompMaxKb(Math.max(15, Number(e.target.value)))}
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { label: '50–100 KB', min: 50, max: 100 },
+                  { label: '100–200 KB', min: 100, max: 200 },
+                  { label: '100–300 KB', min: 100, max: 300 },
+                  { label: '≤ 300 KB', min: 0, max: 300 },
+                  { label: '≤ 500 KB', min: 0, max: 500 },
+                ].map((r) => (
+                  <button
+                    key={r.label}
+                    type="button"
+                    onClick={() => {
+                      setCompMinKb(r.min);
+                      setCompMaxKb(r.max);
+                    }}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border cursor-pointer ${
+                      compMinKb === r.min && compMaxKb === r.max
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                        : 'bg-slate-900 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div>
+              <label className="text-xs text-slate-400 block mb-2">Quality chunein</label>
+              <div className="grid grid-cols-3 gap-2">
+                {([
+                  { id: 'low', label: 'Chhota Size', desc: 'Max compress' },
+                  { id: 'medium', label: 'Balanced', desc: 'Recommended' },
+                  { id: 'high', label: 'Saaf Quality', desc: 'Light compress' },
+                ] as const).map((q) => (
+                  <button
+                    key={q.id}
+                    onClick={() => setCompQuality(q.id)}
+                    className={`p-3 rounded-xl border text-left cursor-pointer transition ${
+                      compQuality === q.id
+                        ? 'bg-cyan-500/20 border-cyan-400 text-white'
+                        : 'bg-slate-900 border-slate-700 text-slate-300'
+                    }`}
+                  >
+                    <div className="text-sm font-semibold">{q.label}</div>
+                    <div className="text-[11px] text-slate-400">{q.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <button onClick={runCompress} disabled={!compFile || busy} className="btn-primary">
-            <Minimize2 className="w-4 h-4" /> {busy ? 'Compress ho rahi hai...' : 'Compress & Download PDF'}
+            <Minimize2 className="w-4 h-4" /> {busy ? 'Best quality dhoondh raha hai...' : 'Resize & Download PDF'}
           </button>
 
           {compResult && (
-            <div className="p-3 rounded-xl bg-emerald-500/12 border border-emerald-500/35 text-sm text-emerald-100">
-              Ho gaya! Size: <strong>{formatBytes(compResult.orig)}</strong> →{' '}
-              <strong className="text-emerald-300">{formatBytes(compResult.size)}</strong>
+            <div
+              className={`p-3 rounded-xl border text-sm ${
+                compResult.withinLimit === false
+                  ? 'bg-amber-500/12 border-amber-500/35 text-amber-100'
+                  : 'bg-emerald-500/12 border-emerald-500/35 text-emerald-100'
+              }`}
+            >
+              Size: <strong>{formatBytes(compResult.orig)}</strong> →{' '}
+              <strong>{formatBytes(compResult.size)}</strong> ({compResult.size.toLocaleString('en-IN')} bytes)
+              {compResult.qualityUsed ? ` · Quality ${compResult.qualityUsed}%` : ''}
             </div>
           )}
         </div>
