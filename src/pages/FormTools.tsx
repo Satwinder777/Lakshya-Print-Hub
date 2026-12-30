@@ -8,9 +8,13 @@ import {
   PenTool,
   Image as ImageIcon,
   Sparkles,
+  Crop,
+  RotateCcw,
 } from 'lucide-react';
 import { FORM_PRESETS } from '../data/templates';
 import { createRecord, db, logActivity } from '../db/database';
+import { Modal } from '../components/Modal';
+import { ImageCropper } from '../components/ImageCropper';
 import {
   convertAndCompressImage,
   extensionForFormat,
@@ -38,8 +42,10 @@ export function FormTools() {
   const [tab, setTab] = useState<'convert' | 'signature'>('convert');
 
   // ---------- Tab 1: Image Converter & KB Resize ----------
+  const [originalUrl, setOriginalUrl] = useState<string | null>(null);
   const [sourceUrl, setSourceUrl] = useState<string | null>(null);
   const [sourceMeta, setSourceMeta] = useState<{ name: string; width: number; height: number; size: number; type: string } | null>(null);
+  const [cropOpenFor, setCropOpenFor] = useState<'convert' | 'signature' | null>(null);
   const [sizeMode, setSizeMode] = useState<'original' | 'preset' | 'custom'>('original');
   const [presetIdx, setPresetIdx] = useState(0);
   const [width, setWidth] = useState(FORM_PRESETS[0].width);
@@ -63,6 +69,7 @@ export function FormTools() {
   } | null>(null);
 
   // ---------- Tab 2: Signature Extractor ----------
+  const [sigOriginalUrl, setSigOriginalUrl] = useState<string | null>(null);
   const [sigSourceUrl, setSigSourceUrl] = useState<string | null>(null);
   const [sigSourceName, setSigSourceName] = useState('signature');
   const [sigThreshold, setSigThreshold] = useState(60);
@@ -185,6 +192,7 @@ export function FormTools() {
     try {
       const url = await readFileAsDataUrl(file);
       const img = await loadImage(url);
+      setOriginalUrl(url);
       setSourceUrl(url);
       setSourceMeta({
         name: file.name.replace(/\.[^/.]+$/, ''),
@@ -204,6 +212,7 @@ export function FormTools() {
     if (!file) return;
     try {
       const url = await readFileAsDataUrl(file);
+      setSigOriginalUrl(url);
       setSigSourceUrl(url);
       setSigSourceName(file.name.replace(/\.[^/.]+$/, '') || 'signature');
       showToast('Signature photo load ho gayi! Clean preview ban raha hai...');
@@ -512,7 +521,29 @@ export function FormTools() {
                     <strong>≤ {maxKb} KB</strong>
                   </p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                  {sourceUrl && (
+                    <button
+                      onClick={() => setCropOpenFor('convert')}
+                      className="btn-secondary text-sm"
+                    >
+                      <Crop className="w-4 h-4 text-cyan-300" /> Crop / Rotate
+                    </button>
+                  )}
+                  {sourceUrl && originalUrl && sourceUrl !== originalUrl && (
+                    <button
+                      onClick={async () => {
+                        setSourceUrl(originalUrl);
+                        const img = await loadImage(originalUrl);
+                        setSourceMeta((m) => (m ? { ...m, width: img.naturalWidth, height: img.naturalHeight } : m));
+                        showToast('Original image wapas aa gayi', 'info');
+                      }}
+                      className="btn-secondary !px-3 text-xs text-slate-300"
+                      title="Reset Crop"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <button onClick={handleSaveVault} disabled={!output} className="btn-secondary text-sm">
                     Save Vault
                   </button>
@@ -714,7 +745,27 @@ export function FormTools() {
                         : 'Signature wali photo upload karein'}
                   </p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                  {sigSourceUrl && (
+                    <button
+                      onClick={() => setCropOpenFor('signature')}
+                      className="btn-secondary text-sm"
+                    >
+                      <Crop className="w-4 h-4 text-cyan-300" /> Crop Sign
+                    </button>
+                  )}
+                  {sigSourceUrl && sigOriginalUrl && sigSourceUrl !== sigOriginalUrl && (
+                    <button
+                      onClick={() => {
+                        setSigSourceUrl(sigOriginalUrl);
+                        showToast('Original photo wapas aa gayi', 'info');
+                      }}
+                      className="btn-secondary !px-3 text-xs text-slate-300"
+                      title="Reset Crop"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <button onClick={handleSigSaveVault} disabled={!sigOutput} className="btn-secondary text-sm">
                     Save Vault
                   </button>
@@ -765,6 +816,41 @@ export function FormTools() {
           </div>
         </div>
       )}
+
+      {/* Interactive Crop Modal (Works for both Image Converter & Signature Extractor) */}
+      <Modal
+        open={Boolean(cropOpenFor)}
+        onClose={() => setCropOpenFor(null)}
+        title={cropOpenFor === 'signature' ? 'Signature Crop Karein' : 'Image Crop & Rotate Karein'}
+        subtitle="Box drag karein ya corners khinch kar exact area chunein"
+        size="lg"
+      >
+        {cropOpenFor === 'convert' && originalUrl && (
+          <ImageCropper
+            src={originalUrl}
+            defaultRatio="free"
+            onCancel={() => setCropOpenFor(null)}
+            onApply={(croppedUrl, w, h) => {
+              setSourceUrl(croppedUrl);
+              setSourceMeta((m) => (m ? { ...m, width: w, height: h } : m));
+              setCropOpenFor(null);
+              showToast(`Crop ho gaya (${w}×${h} px)!`);
+            }}
+          />
+        )}
+        {cropOpenFor === 'signature' && sigOriginalUrl && (
+          <ImageCropper
+            src={sigOriginalUrl}
+            defaultRatio="sign"
+            onCancel={() => setCropOpenFor(null)}
+            onApply={(croppedUrl, w, h) => {
+              setSigSourceUrl(croppedUrl);
+              setCropOpenFor(null);
+              showToast(`Signature crop ho gaya (${w}×${h} px)!`);
+            }}
+          />
+        )}
+      </Modal>
     </div>
   );
 }
